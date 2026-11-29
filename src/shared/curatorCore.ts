@@ -1504,6 +1504,23 @@ const BIBLICAL_ANIMATION_TOPIC_RE =
 const NON_BIBLICAL_KIDS_NOISE_RE =
   /\b(como desenhar|desenhando com a letra|sinais de tr[aâ]nsito|alimenta[cç][aã]o saud[aá]vel|peso pesado|halloween|dia das m[aã]es fora|dia de fotos|escovar os dentes|reciclagem|brincadeira sem gra[cç]a|baita mal entendido|aventura das letras|visitante chique)\b/i;
 
+const INCOMPLETE_PREGACAO_RE =
+  /(?:#shorts?\b|\/shorts\/|\b(cortes?|trechos?|recortes?|p[ií]lulas?|melhores\s+momentos|teasers?|trailers?|resumo\s+r[aá]pido|em\s+1\s*min(?:uto)?|1\s*minuto\s+com)\b|(?:^|[\s([\-|–:])(?:parte|part|pt\.?)\s*\d+(?:\s*(?:de|\/)\s*\d+)?(?=$|[\s)\]\-|–.,!:]))/i;
+
+export function isIncompletePregacaoEntry(
+  title: string,
+  description = '',
+  linkHref = ''
+): boolean {
+  if (linkHref && linkHref.includes('/shorts/')) return true;
+  if (INCOMPLETE_PREGACAO_RE.test(title)) return true;
+  const descHead = description.slice(0, 260);
+  if (/#shorts?\b|\b(corte\s+do|trecho\s+d[aeo]|cortes?\s+oficiais?)\b/i.test(descHead)) {
+    return true;
+  }
+  return false;
+}
+
 export function classifyShort(
   channelId: string,
   channelTitle: string,
@@ -1723,6 +1740,12 @@ export function classifyShort(
       return null;
     }
     if (
+      detectedCategory === 'pregacoes' &&
+      isIncompletePregacaoEntry(title, description)
+    ) {
+      return null;
+    }
+    if (
       detectedCategory === 'escola_sabatina' &&
       !isEligibleSabbathSchoolShort({
         title,
@@ -1862,21 +1885,23 @@ export function isUpcomingOrPremiereEntry(
     return true;
   }
 
-  const descHead = description.slice(0, 350);
+  const descHead = description.slice(0, 420);
   const text = `${title} ${descHead}`;
   if (
     /^\s*(?:[\[({#]*\s*)?(?:pr[eé]-?)?estr[eé]ia\b/i.test(title) ||
+    /#(?:pr[eé]_?)?estr[eé]ias?\b/i.test(text) ||
     /^\s*(?:[\[({#]*\s*)?(?:trailer|teaser)\b/i.test(title) ||
     /\b(?:trailer|teaser)\s*(?:oficial)?\s*[-–:|]/i.test(title) ||
     /[([{]\s*(?:trailer|teaser)\b/i.test(title) ||
     /[([{]\s*(?:pr[eé]-?)?estr[eé]ia\b/i.test(text) ||
+    /\b(?:estreia\s+em\s+breve|em\s+breve\s+no\s+feliz7play|aguardando(?:\s+a)?\s*estr[eé]ia|pr[eé]-?estr[eé]ia|em\s+estr[eé]ia|vai\s+estrear|estrear[áa]|estreando|assista\s+[àa]\s+estr[eé]ia|come[cç]a\s+em\s+breve|dispon[ií]vel\s+(?:em|dia|a\s+partir)|lan[cç]amento\s+(?:dia|em)\s+\d|programad[oa]\s+(?:para|em)|ao\s+vivo\s+(?:em|hoje|amanh[ãa]|[àa]s|agora)|live\s+especial\s+.*\s+neste\s+(?:domingo|s[aá]bado|sexta)|definir\s+lembrete|notificar-me|upcoming\s+premiere|scheduled\s+for|estreia\s+n[oa]\s+dia|estr[eé]ia\s+hoje|estr[eé]ia\s+amanh[ãa])\b/i.test(
+      text
+    ) ||
     /(?:^|\s)(?:🔴|🚨)\s*(ao\s+vivo|culto|estr[eé]ia|live)/i.test(title) ||
-    /\b(aguardando(\s+a)?\s*estr[eé]ia|pr[eé]-?estr[eé]ia|em\s+estr[eé]ia|vai\s+estrear|estrear[áa]|estreando|assista\s+[àa]\s+estr[eé]ia|come[cç]a\s+em\s+breve|dispon[ií]vel\s+(em|dia|a\s+partir)|lan[cç]amento\s+(dia|em)\s+\d|programad[oa]\s+(para|em)|ao\s+vivo\s+(em|hoje|amanh[ãa]|[àa]s|agora)|live\s+especial\s+.*\s+neste\s+(domingo|s[aá]bado|sexta)|definir\s+lembrete|notificar-me|upcoming\s+premiere|scheduled\s+for)\b/i.test(
+    /\b(?:pr[eé]-?)?estr[eé]ia\s*(?:\d{1,2}\b|de\s+\w+|em\s+breve|hoje|amanh[ãa]|dia|às|[àa]s|no\s+|na\s+|feliz7play|youtube|oficial|exclusiv[oa]|nacional|mundial|[:|\-!])/i.test(
       text
     ) ||
-    /\b(?:pr[eé]-?)?estr[eé]ia\s*(?:\d{1,2}\b|de\s+\w+|em\s+breve|hoje|amanh[ãa]|dia|às|[àa]s|no\s+|na\s+|youtube|oficial|exclusiv[oa]|nacional|mundial|[:|\-!])/i.test(
-      text
-    ) ||
+    /\b(?:pr[eé]-?)?estr[eé]ia\s*$/i.test(title.trim()) ||
     /\bpremieres?(?:\s+(?:in|on|at|soon)\b|\s*[:|\-!])/i.test(text)
   ) {
     return true;
@@ -1949,9 +1974,15 @@ export function parseChannelRssXml(
     if (!classified) continue;
 
     // Allow full-length videos for Louvores, Pregações, Feliz7Play, and explicit Testemunhos;
-    // reject /shorts/ links on Louvores RSS so 15s promo reels never slip in.
+    // reject /shorts/ links on Louvores and Pregações RSS so short promos & sermon clips never slip in.
     const isShortLink = linkHref.includes('/shorts/');
     if (classified.category === 'louvores' && isShortLink) {
+      continue;
+    }
+    if (
+      classified.category === 'pregacoes' &&
+      (isDedicatedShortsPlaylist || isShortLink || isIncompletePregacaoEntry(title, description, linkHref))
+    ) {
       continue;
     }
     if (!isDedicatedShortsPlaylist && !isShortLink) {
@@ -2309,21 +2340,35 @@ export async function fetchCuratedRssWithAdapter(
     }
 
     if (
+      spec.defaultCategory === 'pregacoes' ||
       spec.defaultCategory === 'louvores' ||
       spec.defaultCategory === 'feliz7play' ||
       spec.defaultCategory === 'escola_sabatina'
     ) {
-      // Worship, Feliz7Play & Escola Sabatina channels: fetch full-length uploads (channel_id) directly
+      // Sermons (UULF complete videos), Worship, Feliz7Play & Escola Sabatina: fetch full-length uploads
       tasks.push(
         (async () => {
-          const url = `https://www.youtube.com/feeds/videos.xml?channel_id=${spec.id}`;
-          const xml = await fetchXml(url);
-          if (!xml || !xml.includes('<entry>')) return [];
-          return parseChannelRssXml(xml, spec, false, true);
+          const collected: ChristianShort[] = [];
+          const primaryUrl =
+            spec.defaultCategory === 'pregacoes'
+              ? `https://www.youtube.com/feeds/videos.xml?playlist_id=${uulfPlaylistId}`
+              : `https://www.youtube.com/feeds/videos.xml?channel_id=${spec.id}`;
+          const primaryXml = await fetchXml(primaryUrl);
+          if (primaryXml && primaryXml.includes('<entry>')) {
+            collected.push(...parseChannelRssXml(primaryXml, spec, false, true));
+          } else if (spec.defaultCategory === 'pregacoes') {
+            const fallbackXml = await fetchXml(
+              `https://www.youtube.com/feeds/videos.xml?channel_id=${spec.id}`
+            );
+            if (fallbackXml && fallbackXml.includes('<entry>')) {
+              collected.push(...parseChannelRssXml(fallbackXml, spec, false, true));
+            }
+          }
+          return collected;
         })()
       );
     } else {
-      // Sermons, Bible Studies & Testimonies: Shorts feed + main channel feed for full-length Adventist studies, sermons & testimonies
+      // Testimonies & general channels: Shorts feed + full-length channel feed (never leaking Shorts into pregacoes)
       tasks.push(
         (async () => {
           const collected: ChristianShort[] = [];
@@ -2342,7 +2387,10 @@ export async function fetchCuratedRssWithAdapter(
 
           let gotUush = false;
           if (uushRes.status === 'fulfilled' && uushRes.value && uushRes.value.includes('<entry>')) {
-            collected.push(...parseChannelRssXml(uushRes.value, spec, true, false));
+            const shortItems = parseChannelRssXml(uushRes.value, spec, true, false).filter(
+              (item) => item.category !== 'pregacoes'
+            );
+            collected.push(...shortItems);
             gotUush = true;
           }
 
@@ -3122,3 +3170,355 @@ export function formatFilteredResponse(
     nextCursor,
   };
 }
+
+export function isWatchHtmlUpcomingPremiere(html: string): boolean {
+  if (!html) return false;
+  return (
+    /"isUpcoming"\s*:\s*true/i.test(html) ||
+    /"status"\s*:\s*"LIVE_STREAM_OFFLINE"/i.test(html) ||
+    /"liveBroadcastContent"\s*:\s*"(?:upcoming|live)"/i.test(html) ||
+    /"lengthSeconds"\s*:\s*"0"/i.test(html) ||
+    /"reason"\s*:\s*"[^"]*(?:Estreia\s+em|Premieres?\s+in|Acontece\s+em|Come[cç]a\s+em|Em\s+breve|Scheduled\s+for)[^"]*"/i.test(
+      html
+    )
+  );
+}
+
+export function extractLengthSecondsFromWatchHtml(html: string): number | null {
+  if (!html) return null;
+  const match = html.match(/"lengthSeconds"\s*:\s*"(\d+)"/);
+  if (!match) return null;
+  const n = Number(match[1]);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+export function parseDisplayDurationToSecondsShared(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const parts = raw
+    .trim()
+    .split(':')
+    .map((p) => Number(p.replace(/[^\d]/g, '')));
+  if (parts.some((n) => !Number.isFinite(n))) return null;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return null;
+}
+
+export function parseRelativePublishedAtShared(
+  rawText: string | undefined,
+  sortMode: 'week' | 'month' | 'year' | 'latest' | 'relevance' | boolean = false
+): string {
+  const nowMs = Date.now();
+  const fallbackDays =
+    sortMode === 'week'
+      ? 4
+      : sortMode === 'latest' || sortMode === true
+      ? 10
+      : sortMode === 'month'
+      ? 18
+      : sortMode === 'year'
+      ? 160
+      : 120;
+  const fallbackIso = new Date(nowMs - fallbackDays * 24 * 60 * 60 * 1000).toISOString();
+  if (!rawText) return fallbackIso;
+  const text = rawText.toLowerCase();
+  const m = text.match(
+    /(\d+)\s*(segund[oa]s?|seconds?|minut[oa]s?|minutes?|horas?|hours?|dias?|days?|semanas?|weeks?|m[eê]s(?:es)?|months?|anos?|years?)/i
+  );
+  if (!m) return fallbackIso;
+  const amount = Math.max(1, Number(m[1]) || 1);
+  const unit = m[2];
+  let msOffset = 0;
+  if (/^(segund|second)/.test(unit)) msOffset = amount * 1000;
+  else if (/^minut/.test(unit)) msOffset = amount * 60 * 1000;
+  else if (/^(hora|hour)/.test(unit)) msOffset = amount * 3600 * 1000;
+  else if (/^(dia|day)/.test(unit)) msOffset = amount * 24 * 3600 * 1000;
+  else if (/^(semana|week)/.test(unit)) msOffset = amount * 7 * 24 * 3600 * 1000;
+  else if (/^(m[eê]s|month)/.test(unit)) msOffset = amount * 30 * 24 * 3600 * 1000;
+  else if (/^(ano|year)/.test(unit)) msOffset = amount * 365 * 24 * 3600 * 1000;
+  return msOffset > 0 ? new Date(nowMs - msOffset).toISOString() : fallbackIso;
+}
+
+export function extractCuratedItemsFromYoutubeSearchHtml(
+  html: string,
+  hintCategory?: ContentCategory,
+  sortMode: 'week' | 'month' | 'year' | 'latest' | 'relevance' | boolean = false,
+  excludeIds?: Set<string>
+): ChristianShort[] {
+  const match = html.match(/var ytInitialData = (\{[\s\S]*?\});<\/script>/);
+  if (!match) return [];
+  try {
+    const data = JSON.parse(match[1]) as {
+      contents?: {
+        twoColumnSearchResultsRenderer?: {
+          primaryContents?: {
+            sectionListRenderer?: {
+              contents?: Array<{
+                itemSectionRenderer?: {
+                  contents?: Array<{
+                    videoRenderer?: {
+                      videoId?: string;
+                      title?: { runs?: Array<{ text?: string }> };
+                      ownerText?: {
+                        runs?: Array<{
+                          text?: string;
+                          navigationEndpoint?: { browseEndpoint?: { browseId?: string } };
+                        }>;
+                      };
+                      lengthText?: { simpleText?: string };
+                      thumbnail?: { thumbnails?: Array<{ url?: string }> };
+                      detailedMetadataSnippets?: Array<{
+                        snippetText?: { runs?: Array<{ text?: string }> };
+                      }>;
+                      upcomingEventData?: unknown;
+                      publishedTimeText?: { simpleText?: string };
+                      badges?: Array<{ metadataBadgeRenderer?: { label?: string; style?: string } }>;
+                      thumbnailOverlays?: Array<{
+                        thumbnailOverlayTimeStatusRenderer?: {
+                          style?: string;
+                          text?: { simpleText?: string; runs?: Array<{ text?: string }> };
+                        };
+                      }>;
+                    };
+                    lockupViewModel?: {
+                      contentId?: string;
+                      contentType?: string;
+                      contentImage?: {
+                        thumbnailViewModel?: {
+                          image?: { sources?: Array<{ url?: string }> };
+                          overlays?: Array<{
+                            thumbnailOverlayBadgeViewModel?: {
+                              thumbnailBadges?: Array<{
+                                thumbnailBadgeViewModel?: { text?: string; badgeStyle?: string };
+                              }>;
+                            };
+                            thumbnailBottomOverlayViewModel?: {
+                              badges?: Array<{
+                                thumbnailBadgeViewModel?: { text?: string; badgeStyle?: string };
+                              }>;
+                            };
+                            thumbnailOverlayTimeStatusRenderer?: {
+                              style?: string;
+                              text?: { simpleText?: string; runs?: Array<{ text?: string }> };
+                            };
+                          }>;
+                        };
+                      };
+                      metadata?: {
+                        lockupMetadataViewModel?: {
+                          title?: { content?: string };
+                          metadata?: {
+                            contentMetadataViewModel?: {
+                              metadataRows?: Array<{
+                                metadataParts?: Array<{ text?: { content?: string } }>;
+                              }>;
+                            };
+                          };
+                        };
+                      };
+                    };
+                    shelfRenderer?: {
+                      content?: {
+                        verticalListRenderer?: { items?: Array<{ videoRenderer?: unknown }> };
+                        horizontalListRenderer?: { items?: Array<{ videoRenderer?: unknown }> };
+                      };
+                    };
+                  }>;
+                };
+              }>;
+            };
+          };
+        };
+      };
+    };
+
+    const sections =
+      data.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer
+        ?.contents ?? [];
+    const results: ChristianShort[] = [];
+    const seen = new Set<string>();
+
+    const handleVideo = (
+      id: string,
+      title: string,
+      description: string,
+      channelId: string,
+      channelTitle: string,
+      publishedAt: string,
+      durSec: number | null,
+      thumbnailUrl?: string
+    ) => {
+      if (!id || seen.has(id) || excludeIds?.has(id)) return;
+      if (isUpcomingOrPremiereEntry(title, description, publishedAt)) return;
+      const classified = classifyShort(
+        channelId,
+        channelTitle,
+        title,
+        description,
+        hintCategory,
+        { publishedAt }
+      );
+      if (!classified) return;
+      if (durSec != null) {
+        if (classified.category === 'pregacoes') {
+          const isCompleteStudy =
+            /\b(na mira da verdade|evid[eê]ncias|rodrigo silva|estudo b[ií]blico|arqueologia)\b/i.test(
+              `${channelTitle} ${title}`
+            );
+          const minSec = isCompleteStudy ? 420 : 900;
+          if (durSec < minSec) return;
+        } else if (classified.category === 'louvores') {
+          if (durSec < 45 || durSec > 7200) return;
+        } else if (durSec < 20) {
+          return;
+        }
+      }
+      seen.add(id);
+      results.push(
+        buildShortRecord({
+          id,
+          title,
+          description,
+          channelId,
+          channelTitle,
+          publishedAt,
+          thumbnailUrl,
+          category: classified.category,
+          doctrineScope: classified.doctrineScope,
+          durationSeconds: durSec,
+        })
+      );
+    };
+
+    for (const sec of sections) {
+      for (const item of sec.itemSectionRenderer?.contents ?? []) {
+        const vrList = [
+          ...(item.videoRenderer ? [item.videoRenderer] : []),
+          ...((item.shelfRenderer?.content?.verticalListRenderer?.items ?? [])
+            .map((x) => x.videoRenderer)
+            .filter(Boolean) as Array<NonNullable<typeof item.videoRenderer>>),
+          ...((item.shelfRenderer?.content?.horizontalListRenderer?.items ?? [])
+            .map((x) => x.videoRenderer)
+            .filter(Boolean) as Array<NonNullable<typeof item.videoRenderer>>),
+        ];
+
+        for (const vr of vrList) {
+          if (!vr?.videoId || vr.upcomingEventData) continue;
+          const badges = (vr.badges ?? []).map((b) =>
+            (b.metadataBadgeRenderer?.label || '').toLowerCase()
+          );
+          if (
+            badges.some((b) =>
+              /(ao vivo|^live$|estr[eé]i|em breve|premiere|upcoming|aguardando|programad)/i.test(b)
+            )
+          ) {
+            continue;
+          }
+          const hasUpcomingOv = (vr.thumbnailOverlays ?? []).some((ov) => {
+            const ts = ov.thumbnailOverlayTimeStatusRenderer;
+            if (!ts) return false;
+            if (ts.style === 'UPCOMING' || ts.style === 'LIVE') return true;
+            const t = (
+              ts.text?.simpleText ||
+              (ts.text?.runs ?? []).map((r) => r.text || '').join('')
+            ).toLowerCase();
+            return /(estr[eé]i|em breve|ao vivo|premiere|upcoming|programad)/i.test(t);
+          });
+          if (hasUpcomingOv) continue;
+          const pubText = (vr.publishedTimeText?.simpleText || '').toLowerCase();
+          if (/(estr[eé]ia|em breve|premieres?|aguardando|scheduled|programad|ao vivo|upcoming)/i.test(pubText)) {
+            continue;
+          }
+          const durSec = parseDisplayDurationToSecondsShared(vr.lengthText?.simpleText);
+          if (durSec == null || durSec <= 0) continue;
+          const title = decodeXmlEntities((vr.title?.runs ?? []).map((r) => r.text || '').join(''));
+          if (!title) continue;
+          const ownerRun = vr.ownerText?.runs?.[0];
+          const chTitle = decodeXmlEntities(ownerRun?.text || '');
+          const chId = ownerRun?.navigationEndpoint?.browseEndpoint?.browseId || '';
+          const desc = decodeXmlEntities(
+            (vr.detailedMetadataSnippets?.[0]?.snippetText?.runs ?? [])
+              .map((r) => r.text || '')
+              .join('')
+          );
+          const thumbs = vr.thumbnail?.thumbnails ?? [];
+          handleVideo(
+            vr.videoId,
+            title,
+            desc,
+            chId,
+            chTitle,
+            parseRelativePublishedAtShared(pubText, sortMode),
+            durSec,
+            thumbs[thumbs.length - 1]?.url
+          );
+        }
+
+        const lv = item.lockupViewModel;
+        if (lv?.contentType === 'LOCKUP_CONTENT_TYPE_VIDEO' && lv.contentId) {
+          const lm = lv.metadata?.lockupMetadataViewModel;
+          const title = decodeXmlEntities(lm?.title?.content || '');
+          const rows = lm?.metadata?.contentMetadataViewModel?.metadataRows ?? [];
+          const chTitle = decodeXmlEntities(rows[0]?.metadataParts?.[0]?.text?.content || '');
+          const allMetaTexts = rows.flatMap((r) =>
+            (r.metadataParts ?? []).map((p) => p.text?.content || '')
+          );
+          const hasUpcomingMeta = allMetaTexts.some((t) =>
+            /\b(estr[eé]ia|em breve|premieres?|upcoming|programad[oa]|aguardando|ao vivo|scheduled|notificar)\b/i.test(
+              t
+            )
+          );
+          let durText = '';
+          let hasUpcomingBadge = false;
+          for (const ov of lv.contentImage?.thumbnailViewModel?.overlays ?? []) {
+            const overlayBadges = [
+              ...(ov.thumbnailOverlayBadgeViewModel?.thumbnailBadges ?? []),
+              ...(ov.thumbnailBottomOverlayViewModel?.badges ?? []),
+            ];
+            for (const b of overlayBadges) {
+              const badge = b.thumbnailBadgeViewModel;
+              const t = badge?.text || '';
+              if (
+                badge?.badgeStyle === 'THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE' ||
+                badge?.badgeStyle === 'THUMBNAIL_OVERLAY_BADGE_STYLE_UPCOMING' ||
+                /\b(estr[eé]ia|em breve|premieres?|upcoming|programad[oa]|aguardando|ao vivo|live|notificar)\b/i.test(
+                  t
+                )
+              ) {
+                hasUpcomingBadge = true;
+                break;
+              }
+              if (t && /\d+:\d+/.test(t)) durText = t;
+            }
+            if (hasUpcomingBadge) break;
+            const ts = ov.thumbnailOverlayTimeStatusRenderer;
+            if (ts?.style === 'UPCOMING' || ts?.style === 'LIVE') {
+              hasUpcomingBadge = true;
+              break;
+            }
+          }
+          const relPubText = allMetaTexts.find((t) => /\b(h[aá]\s+\d+|\d+\s+\w+\s+ago)\b/i.test(t));
+          const durSec = parseDisplayDurationToSecondsShared(durText);
+          const sources = lv.contentImage?.thumbnailViewModel?.image?.sources ?? [];
+          if (title && durSec && durSec > 0 && !hasUpcomingMeta && !hasUpcomingBadge) {
+            handleVideo(
+              lv.contentId,
+              title,
+              '',
+              '',
+              chTitle,
+              parseRelativePublishedAtShared(relPubText, sortMode),
+              durSec,
+              sources[sources.length - 1]?.url
+            );
+          }
+        }
+      }
+    }
+
+    return results;
+  } catch {
+    return [];
+  }
+}
+

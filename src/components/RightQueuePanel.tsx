@@ -7,6 +7,7 @@ import {
   Share2,
 } from 'lucide-react';
 import type { ChristianShort } from '../types/shorts';
+import { CrossSpinner } from './CrossSpinner';
 
 interface RightQueuePanelProps {
   items: ChristianShort[];
@@ -75,10 +76,11 @@ export const RightQueuePanel: React.FC<RightQueuePanelProps> = React.memo(({
               aria-label="Atualizar lista de vídeos"
               className="w-10 h-10 rounded-xl bg-black border border-zinc-800 flex items-center justify-center text-zinc-200 hover:bg-zinc-900 hover:border-zinc-700 disabled:opacity-40 transition-colors cursor-pointer"
             >
-              <RefreshCw
-                className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`}
-                aria-hidden="true"
-              />
+              {isRefreshing ? (
+                <CrossSpinner className="w-4 h-4 text-white" />
+              ) : (
+                <RefreshCw className="w-4 h-4" aria-hidden="true" />
+              )}
             </button>
           </div>
         </div>

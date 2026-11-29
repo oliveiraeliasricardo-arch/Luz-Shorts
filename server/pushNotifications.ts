@@ -5,6 +5,7 @@ import path from 'node:path';
 import type { PushSubscription } from 'web-push';
 import {
   isEligibleSabbathSchoolShort,
+  isIncompletePregacaoEntry,
   isUpcomingOrPremiereEntry,
 } from '../src/shared/curatorCore.ts';
 import type { ChristianShort, ContentCategory } from '../src/types/shorts.ts';
@@ -31,12 +32,20 @@ const CATEGORY_LABELS: Record<ContentCategory, string> = {
 const DATA_DIR = path.resolve(process.cwd(), '.data');
 const STORE_PATH = path.join(DATA_DIR, 'push-subscriptions.json');
 const MAX_KNOWN_IDS = 5000;
-const NEW_VIDEO_MAX_AGE_MS = 36 * 60 * 60 * 1000;
+const NEW_VIDEO_MAX_AGE_MS = 72 * 60 * 60 * 1000;
 const CHECK_INTERVAL_MS = 15 * 60 * 1000;
 
 function isNotificationEligibleVideo(item: ChristianShort): boolean {
   if (isUpcomingOrPremiereEntry(item.title, item.description, item.publishedAt)) {
     return false;
+  }
+  if (item.category === 'pregacoes') {
+    if (isIncompletePregacaoEntry(item.title, item.description)) {
+      return false;
+    }
+    if (item.durationSeconds != null && item.durationSeconds < 420) {
+      return false;
+    }
   }
   return (
     item.category !== 'escola_sabatina' ||
@@ -359,15 +368,19 @@ export async function getLatestReleasesForSync(
   );
   const cutoffMs = Date.now() - NEW_VIDEO_MAX_AGE_MS;
 
-  return items
-    .filter((item) => {
-      if (!catSet.has(item.category)) return false;
-      if (!isNotificationEligibleVideo(item)) return false;
-      const pubMs = Date.parse(item.publishedAt);
-      return Number.isFinite(pubMs) && pubMs >= cutoffMs;
-    })
-    .sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt))
-    .slice(0, limit);
+  const matching = items
+    .filter((item) => catSet.has(item.category) && isNotificationEligibleVideo(item))
+    .sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
+
+  const recent = matching.filter((item) => {
+    const pubMs = Date.parse(item.publishedAt);
+    return Number.isFinite(pubMs) && pubMs >= cutoffMs;
+  });
+
+  if (recent.length > 0) {
+    return recent.slice(0, limit);
+  }
+  return matching.slice(0, limit);
 }
 
 export async function checkAndNotifyNewVideos(): Promise<{

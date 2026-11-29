@@ -13,6 +13,7 @@ import {
   Share2,
 } from 'lucide-react';
 import type { ChristianShort } from '../types/shorts';
+import { CrossSpinner } from './CrossSpinner';
 import { isNativeCapacitorApp } from '../utils/nativeShortsFallback';
 import { loadYouTubeIframeApi, type YTPlayer } from '../utils/youtubePlayerApi';
 import {
@@ -168,6 +169,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   const effectiveDurationRef = useRef(effectiveDuration);
   const currentTimeRef = useRef(currentTime);
   const hasErrorRef = useRef(hasError);
+  const hasPlayedCurrentVideoRef = useRef(false);
   const prevCategoryLabelRef = useRef<string | null>(prevCategoryLabel);
   const nextCategoryLabelRef = useRef<string | null>(nextCategoryLabel);
   const onEndedRef = useRef(onEnded);
@@ -236,9 +238,10 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   const silenceCurrentVideoImmediately = useCallback(
     (stopPlayer = true) => {
       hasEnteredPlayableStateRef.current = false;
+      hasPlayedCurrentVideoRef.current = false;
       setIsVideoVisible(false);
       setIsPlaying(false);
-      setShowBufferingSpinner(false);
+      setShowBufferingSpinner(true);
       resetPlaybackClock(0);
       if (autoplayCheckTimerRef.current) {
         window.clearTimeout(autoplayCheckTimerRef.current);
@@ -307,8 +310,10 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     ) => {
       currentVideoIdRef.current = videoId;
       hasEnteredPlayableStateRef.current = false;
+      hasPlayedCurrentVideoRef.current = false;
       setHasError(false);
       setIsVideoVisible(false);
+      setShowBufferingSpinner(true);
       resetPlaybackClock(effectiveDurationRef.current);
 
       if (autoplayCheckTimerRef.current) {
@@ -438,12 +443,12 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
                 } catch {
                   // Ignore transient state reads
                 }
-              }, 1600);
+              }, 1000);
             }
           } catch {
             // Ignore transient state errors
           }
-        }, 3800);
+        }, 2000);
       } catch {
         // Ignore transient play errors
       }
@@ -451,20 +456,15 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     [resetPlaybackClock]
   );
 
-  // Sync baseline duration & delay buffering spinner slightly so instant starts don't flash a spinner
+  // Sync baseline duration & show CrossSpinner right away while the active video loads/buffers
   useEffect(() => {
+    hasPlayedCurrentVideoRef.current = false;
     setDuration(fallbackDuration);
     setCurrentTime(0);
     setScrubSeconds(null);
     isScrubbingRef.current = false;
     seekGraceRef.current = null;
-    setShowBufferingSpinner(false);
-
-    if (!activeVideoId) return;
-    const timer = window.setTimeout(() => {
-      setShowBufferingSpinner(true);
-    }, 280);
-    return () => window.clearTimeout(timer);
+    setShowBufferingSpinner(Boolean(activeVideoId));
   }, [activeVideoId, fallbackDuration]);
 
   // Pre-decode thumbnails for adjacent next/prev slides so swiping feels instantaneous
@@ -577,9 +577,13 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
                   window.clearTimeout(premiereGuardTimerRef.current);
                   premiereGuardTimerRef.current = null;
                 }
-                setIsVideoVisible(true);
+                setShowBufferingSpinner(true);
+                if (!hasPlayedCurrentVideoRef.current) {
+                  setIsVideoVisible(false);
+                }
               } else if (event.data === YT.PlayerState.PLAYING) {
                 hasEnteredPlayableStateRef.current = true;
+                hasPlayedCurrentVideoRef.current = true;
                 if (premiereGuardTimerRef.current) {
                   window.clearTimeout(premiereGuardTimerRef.current);
                   premiereGuardTimerRef.current = null;
@@ -600,6 +604,9 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
                 event.data === YT.PlayerState.CUED
               ) {
                 setIsPlaying(false);
+                if (event.data === YT.PlayerState.PAUSED) {
+                  setShowBufferingSpinner(false);
+                }
               } else if (event.data === YT.PlayerState.ENDED) {
                 if (effectiveDurationRef.current > 0) {
                   setCurrentTime(effectiveDurationRef.current);
@@ -1711,15 +1718,15 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
                 : 'bg-zinc-950/95 border-zinc-800 text-zinc-100'
             }`}
           >
-            <RefreshCw
-              className={`w-3.5 h-3.5 shrink-0 ${isRefreshing ? 'animate-spin' : ''}`}
-              style={
-                isRefreshing
-                  ? undefined
-                  : { transform: `rotate(${Math.round(pullProgress * 220)}deg)` }
-              }
-              aria-hidden="true"
-            />
+            {isRefreshing ? (
+              <CrossSpinner className="w-4 h-4 shrink-0 text-black" />
+            ) : (
+              <RefreshCw
+                className="w-3.5 h-3.5 shrink-0"
+                style={{ transform: `rotate(${Math.round(pullProgress * 220)}deg)` }}
+                aria-hidden="true"
+              />
+            )}
             <span>
               {isRefreshing
                 ? 'Atualizando vídeos...'
@@ -1844,14 +1851,14 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
                 className="absolute inset-0 z-10 w-full h-full cursor-pointer focus:outline-none"
               />
 
-              {/* Subtle buffering indicator while YouTube player connects (delayed 280ms so instant loads skip it) */}
-              {isCurrent && !isVideoVisible && showBufferingSpinner && !hasError && !isScrollingMotion && !isDocPipActive && !feedbackState && (
+              {/* Cross loading/buffering spinner while initial frames decode or stream re-buffers */}
+              {isCurrent && (!isVideoVisible || showBufferingSpinner) && !hasError && !isScrollingMotion && !isDocPipActive && !feedbackState && (
                 <div
                   aria-hidden="true"
                   className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center"
                 >
-                  <div className="w-11 h-11 rounded-full bg-black/55 backdrop-blur-sm text-white/90 flex items-center justify-center">
-                    <RefreshCw className="w-5 h-5 animate-spin" />
+                  <div className="w-12 h-12 rounded-full bg-black/65 backdrop-blur-sm text-white flex items-center justify-center shadow-lg">
+                    <CrossSpinner className="w-6 h-6 text-white" />
                   </div>
                 </div>
               )}

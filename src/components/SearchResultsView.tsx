@@ -1,6 +1,7 @@
 import React from 'react';
-import { ArrowLeft, Play, RefreshCw, Search } from 'lucide-react';
+import { ArrowLeft, Play, Search } from 'lucide-react';
 import type { ChristianShort, ContentCategory, ShortCategory } from '../types/shorts';
+import { CrossSpinner } from './CrossSpinner';
 
 interface SearchResultsViewProps {
   query: string;
@@ -80,7 +81,7 @@ export const SearchResultsView: React.FC<SearchResultsViewProps> = React.memo(({
 
           <div className="flex items-center gap-2 text-xs text-zinc-400 shrink-0 tabular-nums">
             {isSearching && (
-              <RefreshCw className="w-3.5 h-3.5 animate-spin text-white" aria-hidden="true" />
+              <CrossSpinner className="w-4 h-4 text-white" />
             )}
             <span>{items.length} vídeos</span>
           </div>
@@ -124,7 +125,7 @@ export const SearchResultsView: React.FC<SearchResultsViewProps> = React.memo(({
       <div className="flex-1 overflow-y-auto px-3 sm:px-5 py-4 space-y-3">
         {isSearching && items.length === 0 ? (
           <div className="py-16 flex flex-col items-center justify-center gap-3 text-zinc-300 text-center">
-            <RefreshCw className="w-6 h-6 animate-spin text-white" aria-hidden="true" />
+            <CrossSpinner className="w-7 h-7 text-white" />
             <p className="text-sm font-medium">Buscando vídeos no YouTube...</p>
           </div>
         ) : items.length === 0 ? (
@@ -225,7 +226,7 @@ export const SearchResultsView: React.FC<SearchResultsViewProps> = React.memo(({
                   className="h-10 px-5 inline-flex items-center gap-2 rounded-lg bg-zinc-950 border border-zinc-800 hover:bg-zinc-900 hover:border-zinc-700 text-xs font-semibold text-zinc-200 disabled:opacity-50 transition-colors cursor-pointer"
                 >
                   {isLoadingMore && (
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    <CrossSpinner className="w-4 h-4 text-white" />
                   )}
                   <span>{isLoadingMore ? 'Carregando mais vídeos...' : 'Carregar mais resultados'}</span>
                 </button>

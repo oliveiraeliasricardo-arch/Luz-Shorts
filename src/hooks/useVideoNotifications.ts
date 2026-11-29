@@ -231,9 +231,24 @@ export type NotificationSupportMode =
   | 'local_only'
   | 'unsupported';
 
+function areUint8ArraysEqual(
+  a?: ArrayBuffer | null,
+  b?: Uint8Array<ArrayBuffer>
+): boolean {
+  if (!a || !b) return false;
+  const viewA = new Uint8Array(a);
+  if (viewA.length !== b.length) return false;
+  for (let i = 0; i < viewA.length; i += 1) {
+    if (viewA[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 export function useVideoNotifications(apiBaseUrl = '') {
   const initialPrefs = readStoredPrefs();
-  const nativeBridge = getNativeNotificationBridge();
+  const [nativeBridge, setNativeBridge] = useState<NativeNotificationBridge | null>(() =>
+    getNativeNotificationBridge()
+  );
   const isNativeApp = detectNativeCapacitorApp();
 
   const isIOS =
@@ -292,6 +307,22 @@ export function useVideoNotifications(apiBaseUrl = '') {
   categoriesRef.current = categories;
   const apiBase = apiBaseUrl.replace(/\/+$/, '');
   const remoteApiBase = resolveRemoteApiBase(apiBase);
+
+  useEffect(() => {
+    if (nativeBridge) return;
+    let attempts = 0;
+    const poll = window.setInterval(() => {
+      attempts += 1;
+      const detected = getNativeNotificationBridge();
+      if (detected) {
+        setNativeBridge(detected);
+        window.clearInterval(poll);
+      } else if (attempts >= 15) {
+        window.clearInterval(poll);
+      }
+    }, 200);
+    return () => window.clearInterval(poll);
+  }, [nativeBridge]);
 
   const checkLocalUpdates = useCallback(
     async (cats: ContentCategory[], notifyLatest = false) => {
@@ -413,8 +444,30 @@ export function useVideoNotifications(apiBaseUrl = '') {
       if (!reg || !active) return;
 
       try {
-        const existingSub = await reg.pushManager.getSubscription();
+        let existingSub = await reg.pushManager.getSubscription();
         if (existingSub) {
+          // Verify existing browser subscription matches server's current VAPID key
+          try {
+            const keyRes = await fetch(`${apiBase}/api/push/public-key`, {
+              cache: 'no-store',
+            });
+            if (keyRes.ok) {
+              const keyData = (await keyRes.json()) as { publicKey?: string };
+              if (keyData.publicKey) {
+                const expectedKey = urlBase64ToUint8Array(keyData.publicKey);
+                if (!areUint8ArraysEqual(existingSub.options?.applicationServerKey, expectedKey)) {
+                  await existingSub.unsubscribe().catch(() => {});
+                  existingSub = await reg.pushManager.subscribe({
+                    userVisibleOnly: true,
+                    applicationServerKey: expectedKey,
+                  });
+                }
+              }
+            }
+          } catch {
+            // Continue syncing with existing subscription
+          }
+
           if (active) setIsSubscribed(true);
           writeStoredPrefs({
             enabled: true,
@@ -431,7 +484,7 @@ export function useVideoNotifications(apiBaseUrl = '') {
           }).catch(() => {});
         } else {
           const stored = readStoredPrefs();
-          if (active) setIsSubscribed(stored.enabled && supportMode === 'web_push');
+          if (active) setIsSubscribed(stored.enabled && hasBasicNotification);
         }
       } catch {
         if (active) setIsSubscribed(false);
@@ -442,7 +495,30 @@ export function useVideoNotifications(apiBaseUrl = '') {
     return () => {
       active = false;
     };
-  }, [apiBase, checkLocalUpdates, isSupported, nativeBridge, remoteApiBase, supportMode]);
+  }, [apiBase, checkLocalUpdates, hasBasicNotification, isSupported, nativeBridge, remoteApiBase, supportMode]);
+
+  // Active web/PWA foreground + resume notification polling so updates are never missed
+  useEffect(() => {
+    if (nativeBridge || !isSubscribed || permission !== 'granted') return;
+    if (isNativeApp && !apiBase) return;
+
+    const runCheck = () => {
+      void checkLocalUpdates(categoriesRef.current, false);
+    };
+    const timer = window.setInterval(runCheck, 5 * 60 * 1000);
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        runCheck();
+      }
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [apiBase, checkLocalUpdates, isNativeApp, isSubscribed, nativeBridge, permission]);
 
   const requestNativePermissionAsync = useCallback(
     (bridge: NativeNotificationBridge): Promise<'granted' | 'denied'> => {
@@ -556,6 +632,10 @@ export function useVideoNotifications(apiBaseUrl = '') {
 
             let sub = await reg.pushManager.getSubscription();
             const applicationServerKey = urlBase64ToUint8Array(keyData.publicKey);
+            if (sub && !areUint8ArraysEqual(sub.options?.applicationServerKey, applicationServerKey)) {
+              await sub.unsubscribe().catch(() => {});
+              sub = null;
+            }
             if (!sub) {
               sub = await reg.pushManager.subscribe({
                 userVisibleOnly: true,
@@ -708,24 +788,28 @@ export function useVideoNotifications(apiBaseUrl = '') {
       const reg = await waitForServiceWorkerReady(4000);
       const sub = await reg?.pushManager?.getSubscription();
       if (sub) {
-        const res = await fetch(`${apiBase}/api/push/test`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            endpoint: sub.endpoint,
-            subscription: sub.toJSON(),
-            categories: categoriesRef.current,
-          }),
-        });
-        const data = (await res.json()) as {
-          ok?: boolean;
-          error?: string;
-        };
-        if (res.ok && data.ok) {
-          setStatusMessage(
-            'Notificação enviada! Verifique a barra de notificações do seu dispositivo.'
-          );
-          return;
+        try {
+          const res = await fetch(`${apiBase}/api/push/test`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              endpoint: sub.endpoint,
+              subscription: sub.toJSON(),
+              categories: categoriesRef.current,
+            }),
+          });
+          const data = (await res.json()) as {
+            ok?: boolean;
+            error?: string;
+          };
+          if (res.ok && data.ok) {
+            setStatusMessage(
+              'Notificação enviada! Verifique a barra de notificações do seu dispositivo.'
+            );
+            return;
+          }
+        } catch {
+          // Fall through seamlessly to local/SW notification
         }
       }
 

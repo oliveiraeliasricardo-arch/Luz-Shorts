@@ -37,6 +37,22 @@ for (const [folder, srcFile] of densitySources) {
 
 console.log('Android launcher icons updated for GraçaPlay.');
 
+// 1b. Create monochrome white Cross silhouette drawable for Android status bar notification smallIcon
+const drawableDir = path.join(resDir, 'drawable');
+fs.mkdirSync(drawableDir, { recursive: true });
+const statCrossXml = `<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M10.5,2h3v6.5H19v3h-5.5V22h-3V11.5H5v-3h5.5V2z" />
+</vector>
+`;
+fs.writeFileSync(path.join(drawableDir, 'ic_stat_gracaplay.xml'), statCrossXml, 'utf8');
+
 // 2. Enable Picture-in-Picture & configChanges on MainActivity in AndroidManifest.xml
 const manifestPath = path.join(androidMainDir, 'AndroidManifest.xml');
 if (fs.existsSync(manifestPath)) {
@@ -101,6 +117,12 @@ if (fs.existsSync(manifestPath)) {
       '    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />\n    <application'
     );
   }
+  if (!/android\.permission\.WAKE_LOCK/i.test(manifest)) {
+    manifest = manifest.replace(
+      /<application\b/i,
+      '    <uses-permission android:name="android.permission.WAKE_LOCK" />\n    <application'
+    );
+  }
   if (!/VideoCheckReceiver/i.test(manifest)) {
     manifest = manifest.replace(
       /<\/application>/i,
@@ -110,7 +132,12 @@ if (fs.existsSync(manifestPath)) {
   if (!/BootReceiver/i.test(manifest)) {
     manifest = manifest.replace(
       /<\/application>/i,
-      '        <receiver android:name=".BootReceiver" android:exported="true">\n            <intent-filter>\n                <action android:name="android.intent.action.BOOT_COMPLETED" />\n            </intent-filter>\n        </receiver>\n    </application>'
+      '        <receiver android:name=".BootReceiver" android:exported="true">\n            <intent-filter>\n                <action android:name="android.intent.action.BOOT_COMPLETED" />\n                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />\n            </intent-filter>\n        </receiver>\n    </application>'
+    );
+  } else if (!/MY_PACKAGE_REPLACED/i.test(manifest)) {
+    manifest = manifest.replace(
+      /<action android:name="android\.intent\.action\.BOOT_COMPLETED" \/>/i,
+      '<action android:name="android.intent.action.BOOT_COMPLETED" />\n                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />'
     );
   }
 
@@ -152,7 +179,14 @@ import android.content.SharedPreferences;
 public class BootReceiver extends BroadcastReceiver {
   @Override
   public void onReceive(Context context, Intent intent) {
-    if (intent == null || !Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) {
+    if (intent == null) {
+      return;
+    }
+    String action = intent.getAction();
+    if (
+      !Intent.ACTION_BOOT_COMPLETED.equals(action) &&
+      !Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)
+    ) {
       return;
     }
     SharedPreferences prefs = context.getSharedPreferences(VideoCheckReceiver.PREFS_NAME, Context.MODE_PRIVATE);
@@ -177,6 +211,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.os.Build;
 import android.os.SystemClock;
 import java.io.BufferedReader;
@@ -187,12 +223,16 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -200,11 +240,13 @@ import org.json.JSONObject;
 
 public class VideoCheckReceiver extends BroadcastReceiver {
   public static final String PREFS_NAME = "gracaplay_notif_prefs";
-  public static final String CHANNEL_ID = "gracaplay_new_videos";
+  public static final String CHANNEL_ID = "gracaplay_new_videos_v2";
   private static final String CHANNEL_NAME = "Novos vídeos do GraçaPlay";
   private static final String ACTION_CHECK = "${packageName}.ACTION_CHECK_NEW_VIDEOS";
   private static final int ALARM_REQUEST_CODE = 7701;
-  private static final ExecutorService EXECUTOR = Executors.newSingleThreadExecutor();
+  private static final long CHECK_INTERVAL_MS = 15L * 60L * 1000L;
+  private static final ExecutorService EXECUTOR = Executors.newFixedThreadPool(4);
+  private static final ExecutorService FEED_POOL = Executors.newFixedThreadPool(4);
 
   private static final class VideoCandidate {
     final String id;
@@ -231,12 +273,20 @@ public class VideoCheckReceiver extends BroadcastReceiver {
       intent,
       PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
     );
-    alarmManager.setInexactRepeating(
-      AlarmManager.ELAPSED_REALTIME_WAKEUP,
-      SystemClock.elapsedRealtime() + AlarmManager.INTERVAL_FIFTEEN_MINUTES,
-      AlarmManager.INTERVAL_FIFTEEN_MINUTES,
-      pi
-    );
+    long triggerAtMs = SystemClock.elapsedRealtime() + CHECK_INTERVAL_MS;
+    try {
+      if (Build.VERSION.SDK_INT >= 31 && alarmManager.canScheduleExactAlarms()) {
+        alarmManager.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtMs, pi);
+        return;
+      }
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        alarmManager.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtMs, pi);
+        return;
+      }
+    } catch (Throwable ignored) {
+      // Fallback below when exact alarm permission is unavailable
+    }
+    alarmManager.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAtMs, pi);
   }
 
   public static void cancelPeriodic(Context context) {
@@ -262,6 +312,10 @@ public class VideoCheckReceiver extends BroadcastReceiver {
   public void onReceive(Context context, Intent intent) {
     final PendingResult pendingResult = goAsync();
     final Context appCtx = context.getApplicationContext();
+    SharedPreferences prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+    if (prefs.getBoolean("enabled", false)) {
+      schedulePeriodic(appCtx);
+    }
     EXECUTOR.execute(() -> {
       try {
         checkAndNotify(appCtx, false);
@@ -278,9 +332,11 @@ public class VideoCheckReceiver extends BroadcastReceiver {
         NotificationChannel channel = new NotificationChannel(
           CHANNEL_ID,
           CHANNEL_NAME,
-          NotificationManager.IMPORTANCE_DEFAULT
+          NotificationManager.IMPORTANCE_HIGH
         );
         channel.setDescription("Avisos de novos vídeos cristãos disponíveis no GraçaPlay");
+        channel.enableVibration(true);
+        channel.setShowBadge(true);
         nm.createNotificationChannel(channel);
       }
     }
@@ -409,9 +465,16 @@ public class VideoCheckReceiver extends BroadcastReceiver {
       PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
     );
 
-    int smallIcon = context.getApplicationInfo().icon != 0
-      ? context.getApplicationInfo().icon
-      : android.R.drawable.ic_dialog_info;
+    int smallIcon = context.getResources().getIdentifier(
+      "ic_stat_gracaplay",
+      "drawable",
+      context.getPackageName()
+    );
+    if (smallIcon == 0) {
+      smallIcon = context.getApplicationInfo().icon != 0
+        ? context.getApplicationInfo().icon
+        : android.R.drawable.ic_dialog_info;
+    }
 
     Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
       ? new Notification.Builder(context, CHANNEL_ID)
@@ -422,8 +485,21 @@ public class VideoCheckReceiver extends BroadcastReceiver {
       .setContentTitle(title)
       .setContentText(body)
       .setStyle(new Notification.BigTextStyle().bigText(body))
+      .setPriority(Notification.PRIORITY_HIGH)
+      .setDefaults(Notification.DEFAULT_ALL)
       .setAutoCancel(true)
       .setContentIntent(tapPi);
+
+    try {
+      int appIcon = context.getApplicationInfo().icon;
+      if (appIcon != 0) {
+        Bitmap largeBitmap = BitmapFactory.decodeResource(context.getResources(), appIcon);
+        if (largeBitmap != null) {
+          builder.setLargeIcon(largeBitmap);
+        }
+      }
+    } catch (Throwable ignored) {
+    }
 
     nm.notify((int) (System.currentTimeMillis() & 0x7fffffff), builder.build());
   }
@@ -437,7 +513,7 @@ public class VideoCheckReceiver extends BroadcastReceiver {
     }
     try {
       String query = URLEncoder.encode(categoriesCsv == null ? "" : categoriesCsv, "UTF-8");
-      String raw = httpGet(base + "/api/push/latest?categories=" + query, 8000);
+      String raw = httpGet(base + "/api/push/latest?categories=" + query, 4500);
       if (raw == null || raw.isEmpty()) return list;
       JSONObject json = new JSONObject(raw);
       JSONArray items = json.optJSONArray("items");
@@ -462,63 +538,119 @@ public class VideoCheckReceiver extends BroadcastReceiver {
   }
 
   private static List<VideoCandidate> fetchCandidatesFromRss(String categoriesCsv) {
-    List<VideoCandidate> list = new ArrayList<>();
+    List<VideoCandidate> list = Collections.synchronizedList(new ArrayList<>());
     Set<String> selected = new HashSet<>(Arrays.asList(
       (categoriesCsv == null ? "pregacoes,louvores,feliz7play" : categoriesCsv).split(",")
     ));
 
+    // Each entry: { feedUrl, category, channelTitle }
     List<String[]> feeds = new ArrayList<>();
     if (selected.contains("pregacoes")) {
-      feeds.add(new String[]{"UC_OaSsAydgSIjUtjYn9qLog", "pregacoes", "Rede Novo Tempo"});
-      feeds.add(new String[]{"UCs5jiNO6fntcZcCn7sUO6VA", "pregacoes", "Pr. Alejandro Bullón"});
+      // UULF playlists ensure complete full-length sermons (never YouTube Shorts)
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?playlist_id=UULF_OaSsAydgSIjUtjYn9qLog",
+        "pregacoes",
+        "Rede Novo Tempo"
+      });
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?playlist_id=UULFs5jiNO6fntcZcCn7sUO6VA",
+        "pregacoes",
+        "Pr. Alejandro Bullón"
+      });
     }
     if (selected.contains("louvores")) {
-      feeds.add(new String[]{"UCj14fcdKiGxi2qQsqhPf9tg", "louvores", "Adoradores Novo Tempo"});
-      feeds.add(new String[]{"UCIvT_5iKmxPksHRqv4g_GZQ", "louvores", "Ministério Jovem"});
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?channel_id=UCj14fcdKiGxi2qQsqhPf9tg",
+        "louvores",
+        "Adoradores Novo Tempo"
+      });
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?channel_id=UCIvT_5iKmxPksHRqv4g_GZQ",
+        "louvores",
+        "Ministério Jovem"
+      });
     }
     if (selected.contains("feliz7play")) {
-      feeds.add(new String[]{"UC8PS8EsZsWXOQ1YmlJwCaYw", "feliz7play", "Feliz7Play"});
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?channel_id=UC8PS8EsZsWXOQ1YmlJwCaYw",
+        "feliz7play",
+        "Feliz7Play"
+      });
     }
     if (selected.contains("testemunhos")) {
-      feeds.add(new String[]{"UCJAO3KgZdEhCqwpkZyAYY6A", "testemunhos", "Adventistas Brasil"});
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?channel_id=UCJAO3KgZdEhCqwpkZyAYY6A",
+        "testemunhos",
+        "Adventistas Brasil"
+      });
     }
     if (selected.contains("escola_sabatina")) {
-      feeds.add(new String[]{"UCSIjHSkAS_IpF7R-HIsn88Q", "escola_sabatina", "Pr Dudu Batista"});
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?channel_id=UCSIjHSkAS_IpF7R-HIsn88Q",
+        "escola_sabatina",
+        "Pr Dudu Batista"
+      });
     }
 
-    Pattern entryPat = Pattern.compile("<entry>([\\\\s\\\\S]*?)</entry>");
-    Pattern idPat = Pattern.compile("<yt:videoId>([^<]+)</yt:videoId>");
-    Pattern titlePat = Pattern.compile("<title>([\\\\s\\\\S]*?)</title>");
+    final Pattern entryPat = Pattern.compile("<entry>([\\\\s\\\\S]*?)</entry>");
+    final Pattern idPat = Pattern.compile("<yt:videoId>([^<]+)</yt:videoId>");
+    final Pattern titlePat = Pattern.compile("<title>([\\\\s\\\\S]*?)</title>");
+    final Pattern linkPat = Pattern.compile("<link\\\\s+rel=\\"alternate\\"\\\\s+href=\\"([^\\"]+)\\"");
 
-    for (String[] feed : feeds) {
-      String xml = httpGet("https://www.youtube.com/feeds/videos.xml?channel_id=" + feed[0], 5500);
-      if (xml == null || xml.isEmpty()) continue;
-      Matcher mEntry = entryPat.matcher(xml);
-      int count = 0;
-      while (mEntry.find() && count < 3) {
-        String block = mEntry.group(1);
-        Matcher mId = idPat.matcher(block);
-        Matcher mTitle = titlePat.matcher(block);
-        if (!mId.find() || !mTitle.find()) continue;
-        String vid = mId.group(1).trim();
-        String title = decodeXml(mTitle.group(1).trim());
-        String lower = title.toLowerCase(Locale.ROOT);
-        if (
-          vid.length() != 11 ||
-          lower.contains("estreia") ||
-          lower.contains("estréia") ||
-          lower.contains("trailer") ||
-          lower.contains("teaser") ||
-          lower.contains("em breve") ||
-          lower.contains("ao vivo")
-        ) {
-          continue;
+    List<Callable<Void>> tasks = new ArrayList<>();
+    for (final String[] feed : feeds) {
+      tasks.add(() -> {
+        String xml = httpGet(feed[0], 3500);
+        if (xml == null || xml.isEmpty()) return null;
+        Matcher mEntry = entryPat.matcher(xml);
+        int count = 0;
+        while (mEntry.find() && count < 3) {
+          String block = mEntry.group(1);
+          Matcher mId = idPat.matcher(block);
+          Matcher mTitle = titlePat.matcher(block);
+          if (!mId.find() || !mTitle.find()) continue;
+          String vid = mId.group(1).trim();
+          String title = decodeXml(mTitle.group(1).trim());
+          String lower = title.toLowerCase(Locale.ROOT);
+          Matcher mLink = linkPat.matcher(block);
+          String href = mLink.find() ? mLink.group(1) : "";
+          if (
+            vid.length() != 11 ||
+            lower.contains("estreia") ||
+            lower.contains("estréia") ||
+            lower.contains("trailer") ||
+            lower.contains("teaser") ||
+            lower.contains("em breve") ||
+            lower.contains("ao vivo") ||
+            lower.contains("premiere")
+          ) {
+            continue;
+          }
+          if ("pregacoes".equals(feed[1]) && (
+            href.contains("/shorts/") ||
+            lower.contains("#short") ||
+            lower.contains("corte") ||
+            lower.contains("trecho") ||
+            lower.contains("parte 1") ||
+            lower.contains("parte 2")
+          )) {
+            continue;
+          }
+          list.add(new VideoCandidate(vid, title, feed[2], feed[1]));
+          count++;
         }
-        list.add(new VideoCandidate(vid, title, feed[2], feed[1]));
-        count++;
-      }
+        return null;
+      });
     }
-    return list;
+
+    try {
+      List<Future<Void>> futures = FEED_POOL.invokeAll(tasks, 5000, TimeUnit.MILLISECONDS);
+      for (Future<Void> f : futures) {
+        if (!f.isDone()) f.cancel(true);
+      }
+    } catch (Throwable ignored) {
+    }
+    return new ArrayList<>(list);
   }
 
   private static String decodeXml(String s) {
@@ -607,6 +739,16 @@ public class MainActivity extends BridgeActivity {
   public void onStart() {
     super.onStart();
     configureWebViewForPip();
+  }
+
+  @Override
+  public void onResume() {
+    super.onResume();
+    notifyPermissionResultToWeb(resolveNotificationPermissionState());
+    SharedPreferences prefs = getSharedPreferences(VideoCheckReceiver.PREFS_NAME, MODE_PRIVATE);
+    if (prefs.getBoolean("enabled", false)) {
+      VideoCheckReceiver.schedulePeriodic(this);
+    }
   }
 
   @Override

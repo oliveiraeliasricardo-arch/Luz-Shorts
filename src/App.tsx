@@ -7,10 +7,10 @@ import {
   Bookmark,
   ChevronLeft,
   ChevronRight,
-  RefreshCw,
   Search,
   X,
 } from 'lucide-react';
+import { CrossSpinner } from './components/CrossSpinner';
 import { NotificationSettingsModal } from './components/NotificationSettingsModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { SearchBoxWithSuggestions } from './components/SearchBoxWithSuggestions';
@@ -42,6 +42,7 @@ import {
   buildDiverseFeed,
   extractFuzzyContentKey,
   isEligibleSabbathSchoolShort,
+  isIncompletePregacaoEntry,
   isUpcomingOrPremiereEntry,
   normalizeTitleKey,
 } from './shared/curatorCore';
@@ -132,11 +133,53 @@ function filterFreshUnseenItems(
   return fresh;
 }
 
+const ALL_CONTENT_CATEGORIES: ContentCategory[] = [
+  'pregacoes',
+  'escola_sabatina',
+  'louvores',
+  'testemunhos',
+  'feliz7play',
+];
+
+function ensureNonEmptyCategories(
+  unseenFresh: ChristianShort[],
+  compliantSource: ChristianShort[],
+  seenIds: string[],
+  targetCategory?: ShortCategory
+): ChristianShort[] {
+  const recencyRank = new Map<string, number>();
+  seenIds.forEach((id, idx) => recencyRank.set(id, idx));
+
+  const checkCats: ContentCategory[] =
+    targetCategory && targetCategory !== 'all' && targetCategory !== 'salvos'
+      ? [targetCategory]
+      : ALL_CONTENT_CATEGORIES;
+
+  const resultIds = new Set(unseenFresh.map((i) => i.id));
+  const additions: ChristianShort[] = [];
+
+  for (const cat of checkCats) {
+    if (unseenFresh.some((i) => i.category === cat)) continue;
+    const recycled = compliantSource
+      .filter((item) => item.category === cat && !resultIds.has(item.id))
+      .sort((a, b) => (recencyRank.get(b.id) ?? 0) - (recencyRank.get(a.id) ?? 0))
+      .slice(0, cat === 'escola_sabatina' ? 10 : 12);
+    for (const rItem of recycled) {
+      resultIds.add(rItem.id);
+      additions.push(rItem);
+    }
+  }
+
+  return additions.length > 0 ? [...unseenFresh, ...additions] : unseenFresh;
+}
+
 function prioritizeAndShuffleFeed(
   source: ChristianShort[],
   seenIds: string[],
   priorSurfacedIds: string[],
-  seenTitleKeys: string[]
+  seenTitleKeys: string[],
+  backupPool: ChristianShort[] = [],
+  targetCategory?: ShortCategory
 ): ChristianShort[] {
   const unseenFresh = filterFreshUnseenItems(
     source,
@@ -144,7 +187,13 @@ function prioritizeAndShuffleFeed(
     priorSurfacedIds,
     seenTitleKeys
   );
-  return buildDiverseFeed(unseenFresh, true);
+  const withSafeguard = ensureNonEmptyCategories(
+    unseenFresh,
+    [...source, ...backupPool].filter(isCurrentDayPlayableItem),
+    seenIds,
+    targetCategory
+  );
+  return buildDiverseFeed(withSafeguard, true);
 }
 
 function extractSessionTopIds(items: ChristianShort[]): string[] {
@@ -224,6 +273,23 @@ function normalizeLegacySnapshotItem(raw: unknown): ChristianShort | null {
 function isCurrentDayPlayableItem(item: ChristianShort): boolean {
   if (isUpcomingOrPremiereEntry(item.title, item.description, item.publishedAt)) {
     return false;
+  }
+  if (item.category === 'pregacoes') {
+    if (isIncompletePregacaoEntry(item.title, item.description)) {
+      return false;
+    }
+    if (item.durationSeconds != null) {
+      const isCompleteStudy =
+        item.channelId === 'UCIa6p9HWw1hEEfHzfJOcSbA' ||
+        item.channelId === 'UCn4M9vLHegNuqM8tnL872cA' ||
+        /\b(na mira da verdade|evid[eê]ncias|rodrigo silva|estudo b[ií]blico|arqueologia)\b/i.test(
+          `${item.channelTitle} ${item.title}`
+        );
+      const minSec = isCompleteStudy ? 420 : 900;
+      if (item.durationSeconds < minSec) {
+        return false;
+      }
+    }
   }
   return (
     item.category !== 'escola_sabatina' ||
@@ -644,15 +710,34 @@ export function App() {
     [markShortsSeenBatch]
   );
 
+  const compliantBackupRef = useRef<ChristianShort[]>([]);
+
+  const rememberCompliantItems = useCallback((items: ChristianShort[]) => {
+    if (items.length === 0) return;
+    const byId = new Map<string, ChristianShort>();
+    for (const item of items) {
+      if (isCurrentDayPlayableItem(item)) byId.set(item.id, item);
+    }
+    for (const item of compliantBackupRef.current) {
+      if (!byId.has(item.id) && isCurrentDayPlayableItem(item)) {
+        byId.set(item.id, item);
+      }
+    }
+    compliantBackupRef.current = [...byId.values()].slice(0, 600);
+  }, []);
+
   const reshuffleUnseenFeed = useCallback((targetCat: ShortCategory) => {
     const currentList = allShortsRef.current;
-    if (currentList.length === 0 || targetCat === 'salvos') return;
+    if (currentList.length === 0 && compliantBackupRef.current.length === 0) return;
+    if (targetCat === 'salvos') return;
 
     const nextItems = prioritizeAndShuffleFeed(
       currentList,
       seenIdsRef.current,
       lastSessionTopRef.current,
-      seenTitleKeysRef.current
+      seenTitleKeysRef.current,
+      compliantBackupRef.current,
+      targetCat
     );
 
     allShortsRef.current = nextItems;
@@ -665,18 +750,28 @@ export function App() {
     );
   }, []);
 
-  const orderResponseItems = useCallback((orderedSource: ChristianShort[]) => {
-    const playableOnly = orderedSource.filter(isCurrentDayPlayableItem);
-    const unseenFresh = filterFreshUnseenItems(
-      playableOnly,
-      seenIdsRef.current,
-      lastSessionTopRef.current,
-      seenTitleKeysRef.current
-    );
-    const items = buildDiverseFeed(unseenFresh, true);
-    const nextSessionTop = extractSessionTopIds(items);
-    return { items, nextSessionTop };
-  }, []);
+  const orderResponseItems = useCallback(
+    (orderedSource: ChristianShort[], targetCat?: ShortCategory) => {
+      const playableOnly = orderedSource.filter(isCurrentDayPlayableItem);
+      rememberCompliantItems(playableOnly);
+      const unseenFresh = filterFreshUnseenItems(
+        playableOnly,
+        seenIdsRef.current,
+        lastSessionTopRef.current,
+        seenTitleKeysRef.current
+      );
+      const safeItems = ensureNonEmptyCategories(
+        unseenFresh,
+        [...playableOnly, ...compliantBackupRef.current].filter(isCurrentDayPlayableItem),
+        seenIdsRef.current,
+        targetCat
+      );
+      const items = buildDiverseFeed(safeItems, true);
+      const nextSessionTop = extractSessionTopIds(items);
+      return { items, nextSessionTop };
+    },
+    [rememberCompliantItems]
+  );
 
   const applyFeedPayload = useCallback(
     async (
@@ -1296,7 +1391,8 @@ export function App() {
             pageNum,
             combinedExclude,
             seed,
-            randomOffset
+            randomOffset,
+            activeCategory
           );
         }
       }
@@ -1322,6 +1418,8 @@ export function App() {
           emptyRetryCountRef.current = 0;
         }
       } else {
+        const playableIncoming = data.items.filter(isCurrentDayPlayableItem);
+        rememberCompliantItems(playableIncoming);
         const seenSet = seenIdsSetRef.current;
         const surfacedSet =
           activeCategory === 'all' ? new Set(lastSessionTopRef.current) : new Set<string>();
@@ -1329,7 +1427,7 @@ export function App() {
           activeCategory === 'all' ? lastSessionTopRef.current : [];
         const seenTitleSet = seenTitleKeysSetRef.current;
         const existingAll = new Set(allShorts.map((i) => i.id));
-        const freshCount = data.items.filter(
+        const freshCount = playableIncoming.filter(
           (i) =>
             !existingAll.has(i.id) &&
             !isItemRetired(i, seenSet, surfacedSet, seenTitleSet)
@@ -1339,16 +1437,16 @@ export function App() {
         const activeId = currentVisible[currentIdx]?.id;
         setAllShorts((prev) => {
           const existing = new Set(prev.map((i) => i.id));
+          const activeItem = activeId ? prev.find((i) => i.id === activeId) : undefined;
+          const head = activeItem ? [activeItem] : [];
           const anchorIdx = activeId ? prev.findIndex((i) => i.id === activeId) : -1;
-          const head = anchorIdx >= 0 ? prev.slice(0, anchorIdx + 1) : [];
           const tail = anchorIdx >= 0 ? prev.slice(anchorIdx + 1) : prev;
 
           const headIds = new Set(head.map((i) => i.id));
           const headTitles = new Set(head.flatMap((i) => getItemTitleKeys(i.title)));
 
-          const filteredIncoming = data!.items.filter(
+          const filteredIncoming = playableIncoming.filter(
             (i) =>
-              isCurrentDayPlayableItem(i) &&
               !existing.has(i.id) &&
               !headIds.has(i.id) &&
               !isItemRetired(i, seenSet, surfacedSet, seenTitleSet) &&
@@ -1368,7 +1466,14 @@ export function App() {
             surfacedListForFilter,
             seenTitleKeysRef.current
           );
-          const nextAll = [...head, ...buildDiverseFeed(tailUnseenCombined, true)];
+          const safeTail = ensureNonEmptyCategories(
+            tailUnseenCombined,
+            [...playableIncoming, ...compliantBackupRef.current].filter(isCurrentDayPlayableItem),
+            seenIdsRef.current,
+            activeCategory
+          );
+          const nextAll = [...head, ...buildDiverseFeed(safeTail, true)];
+          allShortsRef.current = nextAll;
           writeCachedFeedSnapshot(
             nextAll,
             seenIdsSetRef.current,
@@ -1668,8 +1773,8 @@ export function App() {
     setAudioUnlocked(true);
   }, []);
 
-  // Track every displayed video IMMEDIATELY when activeIndex lands on it (never wait 150ms)
-  // while leaving playback undisturbed until refresh, category switch, or reload.
+  // Track every reproduced video immediately when landed on, and automatically exclude
+  // previously reproduced videos from the active catalog once scrolled past without jarring jumps.
   useEffect(() => {
     const activeShort = visibleShorts[activeIndex];
     const previousShort = prevActiveShortRef.current;
@@ -1680,6 +1785,48 @@ export function App() {
     if (!activeShort) return;
 
     markShortSeen(activeShort.id, activeShort.title);
+
+    // After the 360ms slide transition settles, drop already-played items earlier in the queue
+    // while keeping up to 1 immediate back-swipe item so played catalog stays continuously fresh.
+    let pruneTimer: number | null = null;
+    if (
+      activeIndex >= 2 &&
+      !trimmedSubmittedSearch &&
+      activeCategory !== 'salvos'
+    ) {
+      const keepPrevId = visibleShorts[activeIndex - 1]?.id;
+      const keepActiveId = activeShort.id;
+      const dropIds = new Set(
+        visibleShorts.slice(0, activeIndex - 1).map((item) => item.id)
+      );
+      if (dropIds.size > 0) {
+        pruneTimer = window.setTimeout(() => {
+          setAllShorts((prev) => {
+            const next = prev.filter((item) => !dropIds.has(item.id));
+            if (next.length === prev.length) return prev;
+            allShortsRef.current = next;
+            writeCachedFeedSnapshot(
+              next,
+              seenIdsSetRef.current,
+              new Set(lastSessionTopRef.current),
+              seenTitleKeysSetRef.current
+            );
+            return next;
+          });
+          setActiveIndex((cur) => {
+            const currentList = visibleShortsRef.current.filter(
+              (item) => !dropIds.has(item.id)
+            );
+            const resolved = currentList.findIndex((i) => i.id === keepActiveId);
+            if (resolved >= 0) return resolved;
+            const prevIdx = keepPrevId
+              ? currentList.findIndex((i) => i.id === keepPrevId) + 1
+              : cur;
+            return Math.max(0, prevIdx);
+          });
+        }, 420);
+      }
+    }
 
     const flushVisible = () => {
       const idx = activeIndexRef.current;
@@ -1701,12 +1848,20 @@ export function App() {
     window.addEventListener('beforeunload', flushVisible);
     document.addEventListener('visibilitychange', handleVisibilityOrHide);
     return () => {
+      if (pruneTimer) window.clearTimeout(pruneTimer);
       window.clearTimeout(verifiedTimer);
       window.removeEventListener('pagehide', flushVisible);
       window.removeEventListener('beforeunload', flushVisible);
       document.removeEventListener('visibilitychange', handleVisibilityOrHide);
     };
-  }, [activeIndex, visibleShorts, markShortSeen, markShortsSeenBatch]);
+  }, [
+    activeCategory,
+    activeIndex,
+    markShortSeen,
+    markShortsSeenBatch,
+    trimmedSubmittedSearch,
+    visibleShorts,
+  ]);
 
   const handleRefreshFeed = useCallback(() => {
     const currentIdx = activeIndexRef.current;
@@ -2280,7 +2435,7 @@ export function App() {
           <Suspense
             fallback={
               <div className="flex-1 w-full min-h-[260px] flex flex-col items-center justify-center gap-3 text-zinc-300 px-6 text-center">
-                <RefreshCw className="w-6 h-6 animate-spin text-white" aria-hidden="true" />
+                <CrossSpinner className="w-7 h-7 text-white" />
                 <p className="text-sm font-medium">Carregando resultados...</p>
               </div>
             }
@@ -2396,7 +2551,7 @@ export function App() {
                     >
                       {loading ? (
                         <div className="w-full h-full flex flex-col items-center justify-center gap-3 text-zinc-300 px-6 text-center">
-                          <RefreshCw className="w-6 h-6 animate-spin text-white" aria-hidden="true" />
+                          <CrossSpinner className="w-7 h-7 text-white" />
                           <p className="text-sm font-medium">
                             Carregando vídeos cristãos selecionados...
                           </p>
@@ -2415,7 +2570,7 @@ export function App() {
                         </div>
                       ) : isSearching ? (
                         <div className="w-full h-full flex flex-col items-center justify-center gap-3 text-zinc-300 px-6 text-center">
-                          <RefreshCw className="w-6 h-6 animate-spin text-white" aria-hidden="true" />
+                          <CrossSpinner className="w-7 h-7 text-white" />
                           <p className="text-sm font-medium">
                             Buscando vídeos no YouTube...
                           </p>

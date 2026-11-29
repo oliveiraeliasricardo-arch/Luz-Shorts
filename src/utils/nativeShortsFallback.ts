@@ -1,12 +1,17 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
-import type { ShortsApiResponse } from '../types/shorts';
+import type { ChristianShort, ContentCategory, ShortsApiResponse } from '../types/shorts';
 import {
   buildDiverseFeed,
+  extractCuratedItemsFromYoutubeSearchHtml,
+  extractLengthSecondsFromWatchHtml,
   fetchCuratedRssWithAdapter,
   fetchFastBootstrapRssWithAdapter,
   formatFilteredResponse,
+  getSaoPauloDateInfo,
   isEligibleSabbathSchoolShort,
+  isIncompletePregacaoEntry,
   isUpcomingOrPremiereEntry,
+  isWatchHtmlUpcomingPremiere,
 } from '../shared/curatorCore';
 
 export function isNativeCapacitorApp(): boolean {
@@ -17,24 +22,174 @@ export function isNativeCapacitorApp(): boolean {
   }
 }
 
-async function nativeFetchXml(url: string, timeoutMs = 4200): Promise<string | null> {
-  const response = await CapacitorHttp.get({
-    url,
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (Linux; Android 14) GracaPlay/1.0',
-    },
-    connectTimeout: timeoutMs,
-    readTimeout: timeoutMs,
-    responseType: 'text',
-  });
+async function nativeFetchText(url: string, timeoutMs = 4500): Promise<string | null> {
+  try {
+    const response = await CapacitorHttp.get({
+      url,
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36',
+        'Accept-Language': 'pt-BR,pt;q=0.9,en;q=0.8',
+      },
+      connectTimeout: timeoutMs,
+      readTimeout: timeoutMs,
+      responseType: 'text',
+    });
 
-  if (response.status < 200 || response.status >= 300) {
+    if (response.status < 200 || response.status >= 300) {
+      return null;
+    }
+
+    return typeof response.data === 'string'
+      ? response.data
+      : JSON.stringify(response.data ?? '');
+  } catch {
     return null;
   }
+}
 
-  return typeof response.data === 'string'
-    ? response.data
-    : JSON.stringify(response.data ?? '');
+function isCompliantNativeItem(item: ChristianShort): boolean {
+  if (isUpcomingOrPremiereEntry(item.title, item.description, item.publishedAt)) {
+    return false;
+  }
+  if (item.category === 'pregacoes') {
+    if (isIncompletePregacaoEntry(item.title, item.description)) {
+      return false;
+    }
+    if (item.durationSeconds != null) {
+      const isCompleteStudy =
+        item.channelId === 'UCIa6p9HWw1hEEfHzfJOcSbA' ||
+        item.channelId === 'UCn4M9vLHegNuqM8tnL872cA' ||
+        /\b(na mira da verdade|evid[eê]ncias|rodrigo silva|estudo b[ií]blico|arqueologia)\b/i.test(
+          `${item.channelTitle} ${item.title}`
+        );
+      const minSec = isCompleteStudy ? 420 : 900;
+      if (item.durationSeconds < minSec) {
+        return false;
+      }
+    }
+  }
+  if (item.category === 'escola_sabatina') {
+    return isEligibleSabbathSchoolShort({
+      title: item.title,
+      description: item.description,
+      channelId: item.channelId,
+      channelTitle: item.channelTitle,
+      publishedAt: item.publishedAt,
+    });
+  }
+  return true;
+}
+
+const NATIVE_DISCOVERY_QUERIES: Record<Exclude<ContentCategory, 'escola_sabatina'>, string[]> = {
+  pregacoes: [
+    'pregação adventista completa culto',
+    'estudo bíblico adventista novo tempo',
+    'pr alejandro bullon pregação completa',
+    'pr arilton oliveira pregação completa',
+    'rodrigo silva arqueologia bíblica',
+    'na mira da verdade completo',
+    'pr ivan saraiva está escrito',
+    'pr gilson brito pregação completa',
+  ],
+  louvores: [
+    'novo hinário adventista hino',
+    'adoradores novo tempo louvor',
+    'cd jovem adventista',
+    'arautos do rei louvor',
+    'louvor gospel adoração',
+    'daniel lüdke salmos louvor',
+  ],
+  testemunhos: [
+    'testemunho cristão conversão real',
+    'testemunho adventista milagre deus',
+    'testemunho novo tempo conversão',
+  ],
+  feliz7play: [
+    'feliz7play filme cristão adventista',
+    'defensores da bíblia feliz7play',
+    'feliz7kids desenho bíblico adventista',
+  ],
+};
+
+function getNativeDiscoveryQueries(cat: ContentCategory): string[] {
+  if (cat !== 'escola_sabatina') {
+    return NATIVE_DISCOVERY_QUERIES[cat];
+  }
+  const today = getSaoPauloDateInfo();
+  const dd = String(today.day).padStart(2, '0');
+  const mm = String(today.month).padStart(2, '0');
+  const wd = today.weekdaySearchPt;
+  const mes = today.monthNamePt;
+  return [
+    `pr dudu batista ${wd} ${dd}/${mm}`,
+    `pr diego trindade licao jovem ${wd} ${dd}/${mm}`,
+    `pr samuel camilo ${wd} ${dd} de ${mes}`,
+    `pr arilton licao ${wd} ${dd}/${mm}`,
+    `pastor escola sabatina ${wd} ${dd}/${mm}`,
+  ];
+}
+
+const nativeWatchCache = new Map<
+  string,
+  { upcoming: boolean; durationSeconds: number | null }
+>();
+
+async function verifyNativeNullItems(
+  items: ChristianShort[],
+  maxChecks = 20
+): Promise<ChristianShort[]> {
+  const candidates = items.filter((item) => {
+    if (item.durationSeconds != null) return false;
+    return item.category === 'feliz7play' || item.category === 'pregacoes';
+  });
+  const toCheck = candidates
+    .filter((item) => !nativeWatchCache.has(item.id))
+    .slice(0, maxChecks);
+
+  if (toCheck.length > 0) {
+    let cursor = 0;
+    const workers = Math.min(6, toCheck.length);
+    await Promise.all(
+      Array.from({ length: workers }, async () => {
+        while (cursor < toCheck.length) {
+          const cur = toCheck[cursor++];
+          const html = await nativeFetchText(
+            `https://www.youtube.com/watch?v=${encodeURIComponent(cur.id)}`,
+            3200
+          );
+          if (html) {
+            nativeWatchCache.set(cur.id, {
+              upcoming: isWatchHtmlUpcomingPremiere(html),
+              durationSeconds: extractLengthSecondsFromWatchHtml(html),
+            });
+          } else {
+            nativeWatchCache.set(cur.id, { upcoming: false, durationSeconds: null });
+          }
+        }
+      })
+    );
+  }
+
+  const out: ChristianShort[] = [];
+  for (const item of items) {
+    const info = nativeWatchCache.get(item.id);
+    if (info?.upcoming) continue;
+    const enriched: ChristianShort =
+      item.durationSeconds == null && info?.durationSeconds != null
+        ? {
+            ...item,
+            durationSeconds: info.durationSeconds,
+            durationLabel: `${Math.floor(info.durationSeconds / 60)}:${String(
+              info.durationSeconds % 60
+            ).padStart(2, '0')}`,
+          }
+        : item;
+    if (isCompliantNativeItem(enriched)) {
+      out.push(enriched);
+    }
+  }
+  return out;
 }
 
 export async function fetchFastNativeSeed(
@@ -43,28 +198,18 @@ export async function fetchFastNativeSeed(
 ): Promise<ShortsApiResponse> {
   const excludeSet = new Set(excludeIds);
   const rawItems = await fetchFastBootstrapRssWithAdapter(
-    (url) => nativeFetchXml(url, 2000),
+    (url) => nativeFetchText(url, 2000),
     {
       graceMs: 140,
-      isEligibleItem: (item) => {
-        if (excludeSet.has(item.id) || item.category === 'feliz7play') return false;
-        if (isUpcomingOrPremiereEntry(item.title, item.description, item.publishedAt)) {
-          return false;
-        }
-        if (item.category === 'escola_sabatina') {
-          return isEligibleSabbathSchoolShort({
-            title: item.title,
-            description: item.description,
-            channelId: item.channelId,
-            channelTitle: item.channelTitle,
-            publishedAt: item.publishedAt,
-          });
-        }
-        return true;
-      },
+      isEligibleItem: (item) =>
+        !excludeSet.has(item.id) &&
+        item.category !== 'feliz7play' &&
+        isCompliantNativeItem(item),
     }
   );
-  const unseen = rawItems.filter((item) => !excludeSet.has(item.id));
+  const unseen = rawItems.filter(
+    (item) => !excludeSet.has(item.id) && isCompliantNativeItem(item)
+  );
   const diverseItems = buildDiverseFeed(unseen, true, seed);
   return formatFilteredResponse(
     diverseItems,
@@ -97,41 +242,96 @@ export async function fetchShortsOnNativeDevice(
   pageIndex = 0,
   excludeIds: string[] = [],
   seed?: number,
-  randomOffset?: number
+  randomOffset?: number,
+  targetCategory?: ContentCategory | 'all'
 ): Promise<ShortsApiResponse> {
   const excludeSet = new Set(excludeIds);
-  const archivePage = pageIndex === 0 ? nextNativeArchivePage(randomOffset) : pageIndex;
-  const requests =
-    archivePage > 0 && pageIndex === 0
-      ? [
-          fetchCuratedRssWithAdapter((url) => nativeFetchXml(url, 3200), archivePage),
-          fetchCuratedRssWithAdapter((url) => nativeFetchXml(url, 3200), 0),
-        ]
-      : [fetchCuratedRssWithAdapter((url) => nativeFetchXml(url, 3200), pageIndex)];
+  const archivePage = pageIndex === 0 ? nextNativeArchivePage(randomOffset) : pageIndex % 3;
+  const requests: Array<Promise<ChristianShort[]>> = [];
+
+  if (pageIndex <= 2) {
+    if (archivePage > 0 && pageIndex === 0) {
+      requests.push(
+        fetchCuratedRssWithAdapter((url) => nativeFetchText(url, 3200), archivePage),
+        fetchCuratedRssWithAdapter((url) => nativeFetchText(url, 3200), 0)
+      );
+    } else {
+      requests.push(
+        fetchCuratedRssWithAdapter((url) => nativeFetchText(url, 3200), archivePage)
+      );
+    }
+  }
+
+  // Deep live YouTube discovery directly from device so standalone APK never runs out of fresh videos
+  const discoveryCats: ContentCategory[] =
+    targetCategory && targetCategory !== 'all'
+      ? [targetCategory, targetCategory]
+      : ['pregacoes', 'louvores', 'escola_sabatina', 'testemunhos', 'feliz7play'];
+  const entropy = Math.abs((seed ?? 0) + (randomOffset ?? 0) + pageIndex * 7);
+  discoveryCats.forEach((cat, idx) => {
+    const queries = getNativeDiscoveryQueries(cat);
+    const q = queries[(entropy + idx) % queries.length];
+    const sp = cat === 'escola_sabatina' ? '&sp=EgIIAw%253D%253D' : '&sp=EgIIBA%253D%253D';
+    requests.push(
+      (async () => {
+        const html = await nativeFetchText(
+          `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}${sp}`,
+          4800
+        );
+        if (!html) return [];
+        return extractCuratedItemsFromYoutubeSearchHtml(
+          html,
+          cat,
+          cat === 'escola_sabatina' ? 'week' : 'month',
+          excludeSet
+        );
+      })()
+    );
+  });
 
   const settled = await Promise.allSettled(requests);
-  const merged = new Map<string, Awaited<ReturnType<typeof fetchCuratedRssWithAdapter>>[number]>();
+  const merged = new Map<string, ChristianShort>();
   for (const r of settled) {
     if (r.status !== 'fulfilled') continue;
     for (const item of r.value) {
-      if (!merged.has(item.id)) {
+      if (!merged.has(item.id) && isCompliantNativeItem(item)) {
         merged.set(item.id, item);
       }
     }
   }
 
-  const allItems = [...merged.values()];
-  const unseenItems = allItems.filter((item) => !excludeSet.has(item.id));
+  const allCompliant = await verifyNativeNullItems([...merged.values()], 24);
+  const unseenItems = allCompliant.filter((item) => !excludeSet.has(item.id));
+
+  // Rule-preserving anti-empty safeguard on native APK
+  const recencyRank = new Map<string, number>();
+  excludeIds.forEach((id, idx) => recencyRank.set(id, idx));
+  const checkCats: ContentCategory[] =
+    targetCategory && targetCategory !== 'all'
+      ? [targetCategory]
+      : ['pregacoes', 'escola_sabatina', 'louvores', 'testemunhos', 'feliz7play'];
+  const sliceIds = new Set(unseenItems.map((i) => i.id));
+  for (const cat of checkCats) {
+    if (unseenItems.some((i) => i.category === cat)) continue;
+    const recycled = allCompliant
+      .filter((i) => i.category === cat && !sliceIds.has(i.id))
+      .sort((a, b) => (recencyRank.get(b.id) ?? 0) - (recencyRank.get(a.id) ?? 0))
+      .slice(0, 10);
+    for (const rItem of recycled) {
+      sliceIds.add(rItem.id);
+      unseenItems.push(rItem);
+    }
+  }
+
   const diverseItems = buildDiverseFeed(unseenItems, true || forceRefresh, seed);
-  const hasMore = pageIndex < 2;
   return formatFilteredResponse(
     diverseItems,
     'curated_rss',
     false,
     new Date().toISOString(),
-    'all',
+    targetCategory ?? 'all',
     '',
-    hasMore,
-    hasMore ? String(pageIndex + 1) : null
+    true,
+    String(pageIndex + 1)
   );
 }

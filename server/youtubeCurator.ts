@@ -13,14 +13,17 @@ import {
   createSeededRng,
   decodeXmlEntities,
   deduplicateShorts,
+  extractLengthSecondsFromWatchHtml,
   fetchCuratedRssWithAdapter,
   formatFilteredResponse,
   getDiversityActorKey,
   getSaoPauloDateInfo,
   isEligibleSabbathSchoolShort,
+  isIncompletePregacaoEntry,
   isNovoHinarioAdventistaItem,
   isSearchSuggestionSafe,
   isUpcomingOrPremiereEntry,
+  isWatchHtmlUpcomingPremiere,
   normalizeContentCategory,
   parseIso8601DurationSeconds,
 } from '../src/shared/curatorCore.ts';
@@ -368,12 +371,18 @@ const UPCOMING_WATCH_FALSE_TTL_MS = 60 * 60 * 1000;
 const MAX_UPCOMING_WATCH_CACHE_SIZE = 3000;
 const upcomingWatchCheckCache = new Map<
   string,
-  { upcoming: boolean; checkedAtMs: number }
+  { upcoming: boolean; durationSeconds: number | null; checkedAtMs: number }
 >();
 const inFlightWatchChecks = new Map<string, Promise<boolean>>();
 
 function isCurrentDayEligibleItem(item: ChristianShort): boolean {
   if (isUpcomingOrPremiereEntry(item.title, item.description, item.publishedAt)) {
+    return false;
+  }
+  if (
+    item.category === 'pregacoes' &&
+    isIncompletePregacaoEntry(item.title, item.description)
+  ) {
     return false;
   }
   const watchEntry = upcomingWatchCheckCache.get(item.id);
@@ -425,14 +434,8 @@ async function isWatchPageUpcomingPremiere(videoId: string): Promise<boolean> {
       });
       if (!res.ok) return false;
       const html = await res.text();
-      const upcoming =
-        /"isUpcoming"\s*:\s*true/i.test(html) ||
-        /"status"\s*:\s*"LIVE_STREAM_OFFLINE"/i.test(html) ||
-        /"liveBroadcastContent"\s*:\s*"(?:upcoming|live)"/i.test(html) ||
-        /"lengthSeconds"\s*:\s*"0"/i.test(html) ||
-        /"reason"\s*:\s*"[^"]*(?:Estreia\s+em|Premieres?\s+in|Acontece\s+em|Come[cç]a\s+em|Em\s+breve|Scheduled\s+for)[^"]*"/i.test(
-          html
-        );
+      const upcoming = isWatchHtmlUpcomingPremiere(html);
+      const parsedDuration = extractLengthSecondsFromWatchHtml(html);
 
       if (upcomingWatchCheckCache.size >= MAX_UPCOMING_WATCH_CACHE_SIZE) {
         const oldest = upcomingWatchCheckCache.keys().next().value;
@@ -440,6 +443,7 @@ async function isWatchPageUpcomingPremiere(videoId: string): Promise<boolean> {
       }
       upcomingWatchCheckCache.set(videoId, {
         upcoming,
+        durationSeconds: parsedDuration,
         checkedAtMs: Date.now(),
       });
       return upcoming;
@@ -476,7 +480,7 @@ async function filterOutUpcomingUnverifiedItems(
 
   if (toVerify.length > 0) {
     let cursor = 0;
-    const workerCount = Math.min(10, toVerify.length);
+    const workerCount = Math.min(12, toVerify.length);
     await Promise.all(
       Array.from({ length: workerCount }, async () => {
         while (cursor < toVerify.length) {
@@ -487,18 +491,44 @@ async function filterOutUpcomingUnverifiedItems(
     );
   }
 
-  const upcomingIds = new Set<string>();
+  const rejectedIds = new Set<string>();
   const clean: ChristianShort[] = [];
   for (const item of preFiltered) {
+    const watchInfo = upcomingWatchCheckCache.get(item.id);
     if (getFreshWatchUpcomingCached(item.id) === true) {
-      upcomingIds.add(item.id);
+      rejectedIds.add(item.id);
       continue;
     }
-    clean.push(item);
+    const resolvedDuration = item.durationSeconds ?? watchInfo?.durationSeconds ?? null;
+    if (
+      resolvedDuration != null &&
+      !isWithinCategoryDuration(
+        item.category,
+        resolvedDuration,
+        item.title,
+        item.channelId,
+        false
+      )
+    ) {
+      rejectedIds.add(item.id);
+      continue;
+    }
+    if (item.durationSeconds == null && resolvedDuration != null) {
+      clean.push({
+        ...item,
+        durationSeconds: resolvedDuration,
+        durationLabel:
+          resolvedDuration > 0
+            ? `${Math.floor(resolvedDuration / 60)}:${String(resolvedDuration % 60).padStart(2, '0')}`
+            : item.durationLabel,
+      });
+    } else {
+      clean.push(item);
+    }
   }
 
-  if (upcomingIds.size > 0 && cachedCatalog) {
-    cachedCatalog.items = cachedCatalog.items.filter((item) => !upcomingIds.has(item.id));
+  if (rejectedIds.size > 0 && cachedCatalog) {
+    cachedCatalog.items = cachedCatalog.items.filter((item) => !rejectedIds.has(item.id));
   }
 
   return clean;
@@ -1083,10 +1113,24 @@ function isWithinCategoryDuration(
   searchMode = false
 ): boolean {
   if (durationSeconds == null) return true;
+  if (category === 'pregacoes') {
+    if (isIncompletePregacaoEntry(title)) return false;
+    const isCompleteBibleStudyProgram =
+      channelId === 'UCIa6p9HWw1hEEfHzfJOcSbA' || // Na Mira da Verdade
+      channelId === 'UCn4M9vLHegNuqM8tnL872cA' || // Rodrigo Silva Arqueologia
+      /\b(na mira da verdade|evid[eê]ncias|rodrigo silva|estudo b[ií]blico|arqueologia)\b/i.test(
+        title
+      );
+    const minPregacaoSec = searchMode
+      ? 300
+      : isCompleteBibleStudyProgram
+      ? 420
+      : 900;
+    return durationSeconds >= minPregacaoSec && durationSeconds <= 10800;
+  }
   if (searchMode) {
-    // Live search allows broader durations across all categories (including full albums & 3h worship sets)
+    // Live search allows broader durations across non-sermon categories (including full albums & 3h worship sets)
     if (category === 'louvores') return durationSeconds >= 20 && durationSeconds <= 14400;
-    if (category === 'pregacoes') return durationSeconds >= 20 && durationSeconds <= 10800;
     if (category === 'escola_sabatina') return durationSeconds >= 15 && durationSeconds <= 10800;
     if (category === 'testemunhos') return durationSeconds >= 15 && durationSeconds <= 10800;
     if (category === 'feliz7play') return durationSeconds >= 20 && durationSeconds <= 10800;
@@ -1111,9 +1155,6 @@ function isWithinCategoryDuration(
     const minSec = isHinarioOrYouth ? 30 : 75;
     const maxSec = isColetanea ? 7200 : 1200;
     return durationSeconds >= minSec && durationSeconds <= maxSec;
-  }
-  if (category === 'pregacoes') {
-    return durationSeconds >= 30;
   }
   if (category === 'testemunhos') {
     return durationSeconds >= 15 && durationSeconds <= 3600;
@@ -3566,24 +3607,54 @@ export async function getCuratedChristianShorts(options: {
     randomOffsetParam,
     effectiveSeed
   );
-  const recentWatchCutoffMs = Date.now() - 72 * 60 * 60 * 1000;
-  const recentNullItems = leanFeedItems.filter((item) => {
-    if (item.durationSeconds != null) return false;
-    if (item.category === 'feliz7play') return true;
-    const pubMs = Date.parse(item.publishedAt);
-    return !Number.isFinite(pubMs) || pubMs >= recentWatchCutoffMs;
-  });
-  if (recentNullItems.length > 0) {
-    const recentChecked = await filterOutUpcomingUnverifiedItems(recentNullItems, { maxChecks: 16 });
-    const keptRecentIds = new Set(recentChecked.map((item) => item.id));
-    const recentTargetIds = new Set(recentNullItems.map((item) => item.id));
-    leanFeedItems = leanFeedItems.filter(
-      (item) => !recentTargetIds.has(item.id) || keptRecentIds.has(item.id)
-    );
+
+  // Rule-preserving anti-empty safeguard:
+  // If every compliant unseen item for any category has already been watched,
+  // recycle the least-recently-watched compliant items ONLY for the depleted category
+  // (never relaxing doctrinal, today+pastor, zero-premiere, or complete-sermon rules).
+  const checkCategories: ContentCategory[] = validReqCat
+    ? [validReqCat]
+    : ['pregacoes', 'escola_sabatina', 'louvores', 'testemunhos', 'feliz7play'];
+  const excludeOrderList = options.excludeIds ?? [];
+  const recencyRank = new Map<string, number>();
+  excludeOrderList.forEach((id, idx) => recencyRank.set(id, idx));
+
+  const fullRecycleSource = cachedCatalog?.items ?? candidatePoolForSlice;
+  const sliceIds = new Set(leanFeedItems.map((i) => i.id));
+  for (const cat of checkCategories) {
+    const presentCount = leanFeedItems.filter((i) => i.category === cat).length;
+    if (presentCount > 0) continue;
+    const eligibleRecycled = fullRecycleSource
+      .filter((item) => {
+        if (item.category !== cat || sliceIds.has(item.id)) return false;
+        if (isUpcomingOrPremiereEntry(item.title, item.description, item.publishedAt)) return false;
+        if (!isCurrentDayEligibleItem(item)) return false;
+        return isWithinCategoryDuration(
+          item.category,
+          item.durationSeconds,
+          item.title,
+          item.channelId,
+          false
+        );
+      })
+      .sort((a, b) => (recencyRank.get(b.id) ?? 0) - (recencyRank.get(a.id) ?? 0))
+      .slice(0, cat === 'escola_sabatina' ? 10 : 12);
+    for (const recycledItem of eligibleRecycled) {
+      sliceIds.add(recycledItem.id);
+      leanFeedItems.push(recycledItem);
+    }
   }
-  const olderNullItems = leanFeedItems.filter((item) => item.durationSeconds == null);
-  if (olderNullItems.length > 0) {
-    void filterOutUpcomingUnverifiedItems(olderNullItems, { maxChecks: 25 }).catch(() => {});
+
+  // Synchronously verify every unverified (durationSeconds == null) item in the returned slice
+  // so neither premieres nor short sermon cuts ever slip into the player.
+  const allNullItems = leanFeedItems.filter((item) => item.durationSeconds == null);
+  if (allNullItems.length > 0) {
+    const verifiedNull = await filterOutUpcomingUnverifiedItems(allNullItems, { maxChecks: 48 });
+    const verifiedById = new Map(verifiedNull.map((item) => [item.id, item]));
+    const nullTargetIds = new Set(allNullItems.map((item) => item.id));
+    leanFeedItems = leanFeedItems
+      .filter((item) => !nullTargetIds.has(item.id) || verifiedById.has(item.id))
+      .map((item) => verifiedById.get(item.id) ?? item);
   }
   return formatFilteredResponse(
     leanFeedItems,
@@ -4089,14 +4160,41 @@ export async function getMoreChristianShorts(options: {
       }
     }
   }
-  const safeFresh = await filterOutUpcomingUnverifiedItems(
+  let safeFresh = await filterOutUpcomingUnverifiedItems(
     fresh.filter(
       (item) =>
         !isUpcomingOrPremiereEntry(item.title, item.description, item.publishedAt) &&
         isCurrentDayEligibleItem(item)
     ),
-    { maxChecks: 40 }
+    { maxChecks: 48 }
   );
+
+  // Rule-preserving anti-empty safeguard when paginating a category with all unseen items consumed
+  if (safeFresh.length === 0 && cachedCatalog) {
+    const excludeOrderList = options.excludeIds ?? [];
+    const recencyRank = new Map<string, number>();
+    excludeOrderList.forEach((id, idx) => recencyRank.set(id, idx));
+    const fallbackCats: ContentCategory[] = validCat
+      ? [validCat]
+      : ['pregacoes', 'escola_sabatina', 'louvores', 'testemunhos'];
+    const recycled = cachedCatalog.items
+      .filter((item) => {
+        if (!fallbackCats.includes(item.category)) return false;
+        if (isUpcomingOrPremiereEntry(item.title, item.description, item.publishedAt)) return false;
+        if (!isCurrentDayEligibleItem(item)) return false;
+        return isWithinCategoryDuration(
+          item.category,
+          item.durationSeconds,
+          item.title,
+          item.channelId,
+          false
+        );
+      })
+      .sort((a, b) => (recencyRank.get(b.id) ?? 0) - (recencyRank.get(a.id) ?? 0))
+      .slice(0, 14);
+    safeFresh = await filterOutUpcomingUnverifiedItems(recycled, { maxChecks: 20 });
+  }
+
   const diverse = buildDiverseFeed(safeFresh, true, effectiveSeed);
 
   return formatFilteredResponse(
