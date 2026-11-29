@@ -2675,6 +2675,7 @@ export function App() {
             onDisable={() => videoNotifications.disableNotifications()}
             onToggleCategory={(cat) => videoNotifications.toggleCategory(cat)}
             onSendTest={() => videoNotifications.sendTestNotification()}
+            onOpenSystemSettings={videoNotifications.openSystemSettings}
           />
 
           <OfflineIndicator />

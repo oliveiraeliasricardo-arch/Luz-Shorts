@@ -176,6 +176,7 @@ sw.addEventListener('push', (rawEvent) => {
       badge?: string;
       image?: string;
       tag?: string;
+      renotify?: boolean;
       videoId?: string;
       category?: string;
       url?: string;
@@ -202,19 +203,36 @@ sw.addEventListener('push', (rawEvent) => {
       await recordNotifiedVideoId(data.videoId);
     }
 
+    const tag = data.tag || `gracaplay-${data.videoId || 'update'}`;
     await sw.registration.showNotification(title, {
       body,
       icon: data.icon || '/pwa-192x192.png',
       badge: data.badge || '/pwa-192x192.png',
       image: data.image,
-      tag: data.tag || `gracaplay-${data.videoId || 'update'}`,
-      renotify: false,
+      tag,
+      renotify: data.renotify ?? true,
       data: {
         videoId: data.videoId,
         category: data.category,
         url: targetUrl,
       },
     });
+
+    try {
+      const openClients = await sw.clients.matchAll({
+        type: 'window',
+        includeUncontrolled: true,
+      });
+      for (const client of openClients) {
+        client.postMessage({
+          type: 'GRACAPLAY_PUSH_RECEIVED',
+          tag,
+          videoId: data.videoId,
+        });
+      }
+    } catch {
+      // Ignore client notification errors
+    }
   };
 
   event.waitUntil(handlePush());
@@ -296,7 +314,7 @@ sw.addEventListener('periodicsync', (rawEvent) => {
         badge: '/pwa-192x192.png',
         image: fresh.thumbnailUrl,
         tag: `gracaplay-new-${fresh.id}`,
-        renotify: false,
+        renotify: true,
         data: {
           videoId: fresh.id,
           category: fresh.category,

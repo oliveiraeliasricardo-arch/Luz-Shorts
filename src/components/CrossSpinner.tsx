@@ -17,24 +17,27 @@ export const CrossSpinner: React.FC<CrossSpinnerProps> = ({
       aria-hidden="true"
       className={`gracaplay-cross-spinner ${className}`}
     >
-      {/* Subtle transparent cross outline */}
+      {/* Subtle transparent cross silhouette */}
       <path
         d={CROSS_PATH}
-        fill="none"
+        pathLength={100}
+        fill="currentColor"
+        fillOpacity="0.08"
         stroke="currentColor"
-        strokeOpacity="0.28"
-        strokeWidth="1.6"
+        strokeOpacity="0.34"
+        strokeWidth="1.4"
         strokeLinejoin="round"
       />
-      {/* Continuous luminous chasing trace gliding cleanly around the cross */}
+      {/* Dual luminous chasing segments gliding seamlessly around the cross outline */}
       <path
         d={CROSS_PATH}
+        pathLength={100}
         fill="none"
         stroke="currentColor"
-        strokeWidth="2.35"
+        strokeWidth="2.4"
         strokeLinecap="round"
         strokeLinejoin="round"
-        strokeDasharray="18 16"
+        strokeDasharray="24 26"
         className="gracaplay-cross-trace"
       />
     </svg>

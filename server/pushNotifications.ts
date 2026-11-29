@@ -33,7 +33,7 @@ const DATA_DIR = path.resolve(process.cwd(), '.data');
 const STORE_PATH = path.join(DATA_DIR, 'push-subscriptions.json');
 const MAX_KNOWN_IDS = 5000;
 const NEW_VIDEO_MAX_AGE_MS = 72 * 60 * 60 * 1000;
-const CHECK_INTERVAL_MS = 15 * 60 * 1000;
+const CHECK_INTERVAL_MS = 5 * 60 * 1000;
 
 function isNotificationEligibleVideo(item: ChristianShort): boolean {
   if (isUpcomingOrPremiereEntry(item.title, item.description, item.publishedAt)) {
@@ -270,7 +270,7 @@ async function deliverNotification(
   try {
     await webpush.sendNotification(subRecord.subscription, payloadJson, {
       TTL: 60 * 60 * 12,
-      urgency: 'normal',
+      urgency: 'high',
     });
     return 'sent';
   } catch (err: unknown) {
@@ -327,6 +327,7 @@ export async function sendTestPushToEndpoint(
         badge: '/pwa-192x192.png',
         image: sampleVideo.thumbnailUrl || undefined,
         tag: `gracaplay-test-${Date.now()}`,
+        renotify: true,
         videoId: sampleVideo.id,
         category: sampleVideo.category,
         url: `/?v=${encodeURIComponent(sampleVideo.id)}`,
@@ -337,6 +338,7 @@ export async function sendTestPushToEndpoint(
         icon: '/pwa-192x192.png',
         badge: '/pwa-192x192.png',
         tag: `gracaplay-test-${Date.now()}`,
+        renotify: true,
         url: '/',
       });
 

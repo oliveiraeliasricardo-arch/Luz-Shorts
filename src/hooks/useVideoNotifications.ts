@@ -22,6 +22,7 @@ interface NativeNotificationBridge {
   getPermissionState?: () => string;
   isEnabled?: () => boolean;
   requestPermission?: () => void;
+  openNotificationSettings?: () => void;
   enable?: (categoriesCsv: string, apiBaseUrl: string) => void;
   updateCategories?: (categoriesCsv: string, apiBaseUrl: string) => void;
   disable?: () => void;
@@ -126,13 +127,15 @@ async function waitForServiceWorkerReady(
     return null;
   }
   try {
+    const existing = await navigator.serviceWorker.getRegistration();
+    if (existing?.active) return existing;
     const reg = await Promise.race([
       navigator.serviceWorker.ready,
       new Promise<null>((resolve) => {
         window.setTimeout(() => resolve(null), timeoutMs);
       }),
     ]);
-    return reg;
+    return reg ?? (await navigator.serviceWorker.getRegistration()) ?? null;
   } catch {
     return null;
   }
@@ -191,13 +194,14 @@ async function displayLocalOrSwNotification(
   options?: { videoId?: string; image?: string }
 ): Promise<boolean> {
   try {
-    const reg = await waitForServiceWorkerReady(2000);
-    const notifOptions: NotificationOptions & { image?: string } = {
+    const reg = await waitForServiceWorkerReady(4000);
+    const notifOptions: NotificationOptions & { image?: string; renotify?: boolean } = {
       body,
       icon: '/pwa-192x192.png',
       badge: '/pwa-192x192.png',
       image: options?.image,
-      tag: options?.videoId ? `gracaplay-new-${options.videoId}` : 'gracaplay-test',
+      tag: options?.videoId ? `gracaplay-new-${options.videoId}` : `gracaplay-test-${Date.now()}`,
+      renotify: true,
       data: options?.videoId
         ? {
             videoId: options.videoId,
@@ -785,9 +789,20 @@ export function useVideoNotifications(apiBaseUrl = '') {
         return;
       }
 
-      const reg = await waitForServiceWorkerReady(4000);
+      const reg = await waitForServiceWorkerReady(5000);
       const sub = await reg?.pushManager?.getSubscription();
       if (sub) {
+        let pushConfirmedBySw = false;
+        const swContainer =
+          typeof navigator !== 'undefined' && 'serviceWorker' in navigator
+            ? navigator.serviceWorker
+            : null;
+        const onSwMsg = (ev: MessageEvent<{ type?: string }>) => {
+          if (ev.data?.type === 'GRACAPLAY_PUSH_RECEIVED') {
+            pushConfirmedBySw = true;
+          }
+        };
+        swContainer?.addEventListener('message', onSwMsg);
         try {
           const res = await fetch(`${apiBase}/api/push/test`, {
             method: 'POST',
@@ -803,13 +818,27 @@ export function useVideoNotifications(apiBaseUrl = '') {
             error?: string;
           };
           if (res.ok && data.ok) {
-            setStatusMessage(
-              'Notificação enviada! Verifique a barra de notificações do seu dispositivo.'
-            );
-            return;
+            // Confirm SW actually surfaced the push within 2s; otherwise trigger immediate SW/local alert
+            await new Promise<void>((resolve) => {
+              const start = Date.now();
+              const poll = window.setInterval(() => {
+                if (pushConfirmedBySw || Date.now() - start >= 2000) {
+                  window.clearInterval(poll);
+                  resolve();
+                }
+              }, 100);
+            });
+            if (pushConfirmedBySw) {
+              setStatusMessage(
+                'Notificação enviada! Verifique a barra de notificações do seu dispositivo.'
+              );
+              return;
+            }
           }
         } catch {
           // Fall through seamlessly to local/SW notification
+        } finally {
+          swContainer?.removeEventListener('message', onSwMsg);
         }
       }
 
@@ -839,6 +868,10 @@ export function useVideoNotifications(apiBaseUrl = '') {
     }
   }, [apiBase, checkLocalUpdates, nativeBridge, remoteApiBase]);
 
+  const openSystemSettings = useCallback(() => {
+    nativeBridge?.openNotificationSettings?.();
+  }, [nativeBridge]);
+
   return {
     isSupported,
     supportMode,
@@ -855,6 +888,7 @@ export function useVideoNotifications(apiBaseUrl = '') {
     disableNotifications,
     toggleCategory,
     sendTestNotification,
+    openSystemSettings: nativeBridge?.openNotificationSettings ? openSystemSettings : undefined,
     clearFeedback: useCallback(() => {
       setStatusMessage(null);
       setErrorMessage(null);

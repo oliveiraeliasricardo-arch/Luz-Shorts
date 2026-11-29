@@ -32,6 +32,7 @@ interface NotificationSettingsModalProps {
   onDisable: () => Promise<void>;
   onToggleCategory: (category: ContentCategory) => Promise<void>;
   onSendTest: () => Promise<void>;
+  onOpenSystemSettings?: () => void;
 }
 
 export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps> = ({
@@ -52,6 +53,7 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
   onDisable,
   onToggleCategory,
   onSendTest,
+  onOpenSystemSettings,
 }) => {
   if (!isOpen) return null;
 
@@ -118,10 +120,21 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
                 : 'Este navegador não suporta notificações em segundo plano. Para receber alertas fora do app, abra o GraçaPlay no Chrome, Edge ou Firefox.'}
           </div>
         ) : permission === 'denied' ? (
-          <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs text-amber-200 leading-relaxed">
-            {supportMode === 'native_android'
-              ? 'As notificações estão desativadas para o GraçaPlay no Android. Abra Configurações > Aplicativos > GraçaPlay > Notificações e ative a permissão.'
-              : 'As notificações estão bloqueadas nas permissões do navegador para este site. Toque no ícone de cadeado na barra de endereços e altere Notificações para Permitir.'}
+          <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs text-amber-200 leading-relaxed space-y-2.5">
+            <p>
+              {supportMode === 'native_android'
+                ? 'As notificações estão desativadas para o GraçaPlay no Android. Abra Configurações > Aplicativos > GraçaPlay > Notificações e ative a permissão.'
+                : 'As notificações estão bloqueadas nas permissões do navegador para este site. Toque no ícone de cadeado na barra de endereços e altere Notificações para Permitir.'}
+            </p>
+            {supportMode === 'native_android' && onOpenSystemSettings && (
+              <button
+                type="button"
+                onClick={onOpenSystemSettings}
+                className="px-3 py-1.5 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-100 font-semibold transition-colors cursor-pointer"
+              >
+                Abrir configurações do Android
+              </button>
+            )}
           </div>
         ) : supportMode === 'local_only' && !isSubscribed ? (
           <div className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-3.5 text-xs text-zinc-300 leading-relaxed">

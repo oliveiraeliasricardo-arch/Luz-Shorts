@@ -129,6 +129,12 @@ if (fs.existsSync(manifestPath)) {
       '        <receiver android:name=".VideoCheckReceiver" android:exported="false" />\n    </application>'
     );
   }
+  if (!/VideoCheckJobService/i.test(manifest)) {
+    manifest = manifest.replace(
+      /<\/application>/i,
+      '        <service\n            android:name=".VideoCheckJobService"\n            android:permission="android.permission.BIND_JOB_SERVICE"\n            android:exported="true" />\n    </application>'
+    );
+  }
   if (!/BootReceiver/i.test(manifest)) {
     manifest = manifest.replace(
       /<\/application>/i,
@@ -198,6 +204,32 @@ public class BootReceiver extends BroadcastReceiver {
 `;
   fs.writeFileSync(path.join(packageDir, 'BootReceiver.java'), bootReceiverCode, 'utf8');
 
+  const jobServiceCode = `package ${packageName};
+
+import android.app.job.JobParameters;
+import android.app.job.JobService;
+
+public class VideoCheckJobService extends JobService {
+  @Override
+  public boolean onStartJob(final JobParameters params) {
+    VideoCheckReceiver.EXECUTOR.execute(() -> {
+      try {
+        VideoCheckReceiver.runCheckSync(getApplicationContext());
+      } finally {
+        jobFinished(params, false);
+      }
+    });
+    return true;
+  }
+
+  @Override
+  public boolean onStopJob(JobParameters params) {
+    return true;
+  }
+}
+`;
+  fs.writeFileSync(path.join(packageDir, 'VideoCheckJobService.java'), jobServiceCode, 'utf8');
+
   const videoCheckReceiverCode = `package ${packageName};
 
 import android.Manifest;
@@ -206,7 +238,10 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.app.job.JobInfo;
+import android.app.job.JobScheduler;
 import android.content.BroadcastReceiver;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -221,13 +256,16 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.TimeZone;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -244,8 +282,10 @@ public class VideoCheckReceiver extends BroadcastReceiver {
   private static final String CHANNEL_NAME = "Novos vídeos do GraçaPlay";
   private static final String ACTION_CHECK = "${packageName}.ACTION_CHECK_NEW_VIDEOS";
   private static final int ALARM_REQUEST_CODE = 7701;
+  private static final int JOB_ID = 7702;
   private static final long CHECK_INTERVAL_MS = 15L * 60L * 1000L;
-  private static final ExecutorService EXECUTOR = Executors.newFixedThreadPool(4);
+  private static final long MAX_VIDEO_AGE_MS = 72L * 60L * 60L * 1000L;
+  public static final ExecutorService EXECUTOR = Executors.newFixedThreadPool(4);
   private static final ExecutorService FEED_POOL = Executors.newFixedThreadPool(4);
 
   private static final class VideoCandidate {
@@ -253,22 +293,45 @@ public class VideoCheckReceiver extends BroadcastReceiver {
     final String title;
     final String channelTitle;
     final String category;
+    final long publishedMs;
 
-    VideoCandidate(String id, String title, String channelTitle, String category) {
+    VideoCandidate(String id, String title, String channelTitle, String category, long publishedMs) {
       this.id = id;
       this.title = title;
       this.channelTitle = channelTitle;
       this.category = category;
+      this.publishedMs = publishedMs;
     }
   }
 
   public static void schedulePeriodic(Context context) {
-    AlarmManager alarmManager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+    final Context appCtx = context.getApplicationContext();
+    ensureChannel(appCtx);
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+      try {
+        JobScheduler js = (JobScheduler) appCtx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
+        if (js != null && js.getPendingJob(JOB_ID) == null) {
+          JobInfo job = new JobInfo.Builder(
+            JOB_ID,
+            new ComponentName(appCtx, VideoCheckJobService.class)
+          )
+            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+            .setPeriodic(CHECK_INTERVAL_MS)
+            .setPersisted(true)
+            .build();
+          js.schedule(job);
+        }
+      } catch (Throwable ignored) {
+      }
+    }
+
+    AlarmManager alarmManager = (AlarmManager) appCtx.getSystemService(Context.ALARM_SERVICE);
     if (alarmManager == null) return;
-    Intent intent = new Intent(context, VideoCheckReceiver.class);
+    Intent intent = new Intent(appCtx, VideoCheckReceiver.class);
     intent.setAction(ACTION_CHECK);
     PendingIntent pi = PendingIntent.getBroadcast(
-      context,
+      appCtx,
       ALARM_REQUEST_CODE,
       intent,
       PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
@@ -290,17 +353,31 @@ public class VideoCheckReceiver extends BroadcastReceiver {
   }
 
   public static void cancelPeriodic(Context context) {
-    AlarmManager alarmManager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+    final Context appCtx = context.getApplicationContext();
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+      try {
+        JobScheduler js = (JobScheduler) appCtx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
+        if (js != null) {
+          js.cancel(JOB_ID);
+        }
+      } catch (Throwable ignored) {
+      }
+    }
+    AlarmManager alarmManager = (AlarmManager) appCtx.getSystemService(Context.ALARM_SERVICE);
     if (alarmManager == null) return;
-    Intent intent = new Intent(context, VideoCheckReceiver.class);
+    Intent intent = new Intent(appCtx, VideoCheckReceiver.class);
     intent.setAction(ACTION_CHECK);
     PendingIntent pi = PendingIntent.getBroadcast(
-      context,
+      appCtx,
       ALARM_REQUEST_CODE,
       intent,
       PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
     );
     alarmManager.cancel(pi);
+  }
+
+  public static void runCheckSync(Context context) {
+    checkAndNotify(context.getApplicationContext(), false);
   }
 
   public static void warmOrCheckAsync(Context context, boolean forceTest) {
@@ -325,7 +402,7 @@ public class VideoCheckReceiver extends BroadcastReceiver {
     });
   }
 
-  private static void ensureChannel(Context context) {
+  public static void ensureChannel(Context context) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
       if (nm != null) {
@@ -337,6 +414,7 @@ public class VideoCheckReceiver extends BroadcastReceiver {
         channel.setDescription("Avisos de novos vídeos cristãos disponíveis no GraçaPlay");
         channel.enableVibration(true);
         channel.setShowBadge(true);
+        channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
         nm.createNotificationChannel(channel);
       }
     }
@@ -395,11 +473,14 @@ public class VideoCheckReceiver extends BroadcastReceiver {
     }
 
     boolean isFirstWarmup = knownList.isEmpty() && !forceTest;
+    long recencyCutoffMs = System.currentTimeMillis() - MAX_VIDEO_AGE_MS;
     VideoCandidate freshPick = null;
     for (VideoCandidate c : fetched) {
       if (!knownSet.contains(c.id)) {
-        freshPick = c;
-        break;
+        if (forceTest || c.publishedMs <= 0L || c.publishedMs >= recencyCutoffMs) {
+          freshPick = c;
+          break;
+        }
       }
     }
 
@@ -458,9 +539,12 @@ public class VideoCheckReceiver extends BroadcastReceiver {
     if (videoId != null && !videoId.isEmpty()) {
       openIntent.putExtra("gracaplay_video_id", videoId);
     }
+    int notifId = (videoId != null && !videoId.isEmpty())
+      ? (videoId.hashCode() & 0x7fffffff)
+      : (int) (System.currentTimeMillis() & 0x7fffffff);
     PendingIntent tapPi = PendingIntent.getActivity(
       context,
-      (int) (System.currentTimeMillis() & 0x7fffffff),
+      notifId,
       openIntent,
       PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
     );
@@ -487,6 +571,9 @@ public class VideoCheckReceiver extends BroadcastReceiver {
       .setStyle(new Notification.BigTextStyle().bigText(body))
       .setPriority(Notification.PRIORITY_HIGH)
       .setDefaults(Notification.DEFAULT_ALL)
+      .setCategory(Notification.CATEGORY_RECOMMENDATION)
+      .setVisibility(Notification.VISIBILITY_PUBLIC)
+      .setOnlyAlertOnce(false)
       .setAutoCancel(true)
       .setContentIntent(tapPi);
 
@@ -501,7 +588,7 @@ public class VideoCheckReceiver extends BroadcastReceiver {
     } catch (Throwable ignored) {
     }
 
-    nm.notify((int) (System.currentTimeMillis() & 0x7fffffff), builder.build());
+    nm.notify(notifId, builder.build());
   }
 
   private static List<VideoCandidate> fetchCandidatesFromApi(String apiBaseUrl, String categoriesCsv) {
@@ -523,18 +610,33 @@ public class VideoCheckReceiver extends BroadcastReceiver {
         if (obj == null) continue;
         String id = obj.optString("id", "");
         String title = obj.optString("title", "");
+        long pubMs = parseIsoTimeMs(obj.optString("publishedAt", ""));
         if (id.length() == 11 && !title.isEmpty()) {
           list.add(new VideoCandidate(
             id,
             title,
             obj.optString("channelTitle", ""),
-            obj.optString("category", "pregacoes")
+            obj.optString("category", "pregacoes"),
+            pubMs
           ));
         }
       }
     } catch (Throwable ignored) {
     }
     return list;
+  }
+
+  private static long parseIsoTimeMs(String rawIso) {
+    if (rawIso == null || rawIso.isEmpty()) return 0L;
+    try {
+      String normalized = rawIso.trim().replaceFirst("(\\\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$", "");
+      SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US);
+      sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
+      Date parsed = sdf.parse(normalized);
+      return parsed != null ? parsed.getTime() : 0L;
+    } catch (Throwable ignored) {
+      return 0L;
+    }
   }
 
   private static List<VideoCandidate> fetchCandidatesFromRss(String categoriesCsv) {
@@ -557,12 +659,32 @@ public class VideoCheckReceiver extends BroadcastReceiver {
         "pregacoes",
         "Pr. Alejandro Bullón"
       });
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?playlist_id=UULF03Y0ieYROxw1FxCoDaSF9g",
+        "pregacoes",
+        "Pr. Arilton Oliveira"
+      });
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?playlist_id=UULFkSu5ibA15OcBWTjop72dPA",
+        "pregacoes",
+        "Terceiro Anjo"
+      });
     }
     if (selected.contains("louvores")) {
       feeds.add(new String[]{
         "https://www.youtube.com/feeds/videos.xml?channel_id=UCj14fcdKiGxi2qQsqhPf9tg",
         "louvores",
         "Adoradores Novo Tempo"
+      });
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?channel_id=UCldCtvi4dAqZvd5-QLf5QvQ",
+        "louvores",
+        "Arautos do Rei"
+      });
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?channel_id=UCQhkLOO40bmTMeLcbspKW8A",
+        "louvores",
+        "Casa Publicadora Brasileira"
       });
       feeds.add(new String[]{
         "https://www.youtube.com/feeds/videos.xml?channel_id=UCIvT_5iKmxPksHRqv4g_GZQ",
@@ -595,6 +717,7 @@ public class VideoCheckReceiver extends BroadcastReceiver {
     final Pattern entryPat = Pattern.compile("<entry>([\\\\s\\\\S]*?)</entry>");
     final Pattern idPat = Pattern.compile("<yt:videoId>([^<]+)</yt:videoId>");
     final Pattern titlePat = Pattern.compile("<title>([\\\\s\\\\S]*?)</title>");
+    final Pattern pubPat = Pattern.compile("<published>([^<]+)</published>");
     final Pattern linkPat = Pattern.compile("<link\\\\s+rel=\\"alternate\\"\\\\s+href=\\"([^\\"]+)\\"");
 
     List<Callable<Void>> tasks = new ArrayList<>();
@@ -614,6 +737,8 @@ public class VideoCheckReceiver extends BroadcastReceiver {
           String lower = title.toLowerCase(Locale.ROOT);
           Matcher mLink = linkPat.matcher(block);
           String href = mLink.find() ? mLink.group(1) : "";
+          Matcher mPub = pubPat.matcher(block);
+          long pubMs = mPub.find() ? parseIsoTimeMs(mPub.group(1).trim()) : 0L;
           if (
             vid.length() != 11 ||
             lower.contains("estreia") ||
@@ -636,7 +761,7 @@ public class VideoCheckReceiver extends BroadcastReceiver {
           )) {
             continue;
           }
-          list.add(new VideoCandidate(vid, title, feed[2], feed[1]));
+          list.add(new VideoCandidate(vid, title, feed[2], feed[1], pubMs));
           count++;
         }
         return null;
@@ -644,12 +769,13 @@ public class VideoCheckReceiver extends BroadcastReceiver {
     }
 
     try {
-      List<Future<Void>> futures = FEED_POOL.invokeAll(tasks, 5000, TimeUnit.MILLISECONDS);
+      List<Future<Void>> futures = FEED_POOL.invokeAll(tasks, 6500, TimeUnit.MILLISECONDS);
       for (Future<Void> f : futures) {
         if (!f.isDone()) f.cancel(true);
       }
     } catch (Throwable ignored) {
     }
+    list.sort((a, b) -> Long.compare(b.publishedMs, a.publishedMs));
     return new ArrayList<>(list);
   }
 
@@ -709,6 +835,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.util.Rational;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
@@ -727,6 +854,7 @@ public class MainActivity extends BridgeActivity {
   @Override
   public void onCreate(Bundle savedInstanceState) {
     super.onCreate(savedInstanceState);
+    VideoCheckReceiver.ensureChannel(this);
     captureNotificationVideoIntent(getIntent());
     configureWebViewForPip();
     SharedPreferences prefs = getSharedPreferences(VideoCheckReceiver.PREFS_NAME, MODE_PRIVATE);
@@ -802,6 +930,9 @@ public class MainActivity extends BridgeActivity {
       if (granted) {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         return (nm == null || nm.areNotificationsEnabled()) ? "granted" : "denied";
+      }
+      if (shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) {
+        return "default";
       }
       SharedPreferences prefs = getSharedPreferences(VideoCheckReceiver.PREFS_NAME, MODE_PRIVATE);
       return prefs.getBoolean("askedPermission", false) ? "denied" : "default";
@@ -1057,6 +1188,25 @@ public class MainActivity extends BridgeActivity {
       } else {
         notifyPermissionResultToWeb(resolveNotificationPermissionState());
       }
+    }
+
+    @JavascriptInterface
+    public void openNotificationSettings() {
+      mainHandler.post(() -> {
+        try {
+          Intent intent = new Intent();
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            intent.setAction(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+            intent.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+          } else {
+            intent.setAction(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            intent.setData(android.net.Uri.fromParts("package", getPackageName(), null));
+          }
+          intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+          startActivity(intent);
+        } catch (Throwable ignored) {
+        }
+      });
     }
 
     @JavascriptInterface

@@ -274,6 +274,12 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     [resetPlaybackClock]
   );
 
+  const playerReadyRef = useRef(playerReady);
+  playerReadyRef.current = playerReady;
+  const startPlaybackOnPlayerRef = useRef<
+    ((player: YTPlayer, videoId: string, isFirstMount: boolean) => void) | null
+  >(null);
+
   const jumpToSlide = useCallback(
     (nextIndex: number) => {
       const clamped = Math.max(0, Math.min(items.length - 1, nextIndex));
@@ -282,14 +288,26 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       const isAdjacent = Math.abs(clamped - activeIndexRef.current) === 1;
       // Avoid calling player.stopVideo() right before loadVideoById so the media pipeline stays warm
       silenceCurrentVideoImmediately(false);
+      audioUnlockedRef.current = true;
       onAudioUnlockedRef.current();
+
+      // Trigger loadVideoById synchronously inside the user gesture for faster startup & instant audio unlock
+      const nextItem = items[clamped];
+      if (
+        nextItem?.id &&
+        playerRef.current &&
+        playerReadyRef.current &&
+        currentVideoIdRef.current !== nextItem.id
+      ) {
+        startPlaybackOnPlayerRef.current?.(playerRef.current, nextItem.id, false);
+      }
 
       if (isAdjacent) {
         triggerSlideWindow(320);
       }
       onActiveIndexChangeRef.current(clamped);
     },
-    [items.length, silenceCurrentVideoImmediately, triggerSlideWindow]
+    [items, silenceCurrentVideoImmediately, triggerSlideWindow]
   );
 
   // Sync rendered index/video ref & animate adjacent slide changes triggered externally
@@ -475,17 +493,31 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     [resetPlaybackClock]
   );
 
+  startPlaybackOnPlayerRef.current = startPlaybackOnPlayer;
+
   // Reset video visibility & show transparent CrossSpinner whenever the active video changes
   useEffect(() => {
-    hasPlayedCurrentVideoRef.current = false;
-    setIsVideoVisible(false);
-    setIsPlaying(false);
+    let alreadyPlayingThisVideo = false;
+    try {
+      const p = playerRef.current;
+      if (p && activeVideoId && currentVideoIdRef.current === activeVideoId) {
+        const st = p.getPlayerState();
+        const lid = p.getVideoData?.()?.video_id;
+        alreadyPlayingThisVideo = st === 1 && (!lid || lid === activeVideoId);
+      }
+    } catch {
+      // Ignore transient state errors
+    }
+
+    hasPlayedCurrentVideoRef.current = alreadyPlayingThisVideo;
+    setIsVideoVisible(alreadyPlayingThisVideo);
+    setIsPlaying(alreadyPlayingThisVideo);
     setDuration(fallbackDuration > 0 ? fallbackDuration : 0);
     setCurrentTime(0);
     setScrubSeconds(null);
     isScrubbingRef.current = false;
     seekGraceRef.current = null;
-    setShowBufferingSpinner(Boolean(activeVideoId));
+    setShowBufferingSpinner(Boolean(activeVideoId) && !alreadyPlayingThisVideo);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeVideoId]);
 
@@ -495,9 +527,11 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     }
   }, [fallbackDuration, duration]);
 
-  // Safety watchdog: never leave poster covering an already-playing YouTube iframe
+  // Safety watchdog: never leave poster covering a playing YouTube iframe after initial load or re-buffer
   useEffect(() => {
-    if (!playerReady || !activeVideoId || hasError || isVideoVisible) return;
+    if (!playerReady || !activeVideoId || hasError || (isVideoVisible && !showBufferingSpinner)) {
+      return;
+    }
     const watchdog = window.setInterval(() => {
       const player = playerRef.current;
       if (!player || activeVideoIdRef.current !== activeVideoId || currentVideoIdRef.current !== activeVideoId) {
@@ -516,9 +550,9 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       } catch {
         // Ignore transient state errors
       }
-    }, 120);
+    }, 100);
     return () => window.clearInterval(watchdog);
-  }, [playerReady, activeVideoId, hasError, isVideoVisible]);
+  }, [playerReady, activeVideoId, hasError, isVideoVisible, showBufferingSpinner]);
 
   // Pre-decode thumbnails for adjacent next/prev slides so swiping feels instantaneous
   useEffect(() => {
@@ -566,6 +600,8 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
             autoplay: 1,
             controls: 0,
             disablekb: 1,
+            enablejsapi: 1,
+            cc_load_policy: 0,
             fs: 0,
             iv_load_policy: 3,
             modestbranding: 1,
@@ -661,6 +697,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
                   setShowBufferingSpinner(false);
                 }
               } else if (event.data === YT.PlayerState.ENDED) {
+                setShowBufferingSpinner(false);
                 if (effectiveDurationRef.current > 0) {
                   setCurrentTime(effectiveDurationRef.current);
                 }
@@ -677,6 +714,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
             onError: () => {
               if (!cancelled) {
                 setIsVideoVisible(false);
+                setShowBufferingSpinner(false);
                 setHasError(true);
                 if (premiereGuardTimerRef.current) {
                   window.clearTimeout(premiereGuardTimerRef.current);
@@ -1204,7 +1242,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     }
   }, [audioUnlocked, playerReady]);
 
-  // Fast 100ms progress & elapsed-time polling while playing
+  // Lightweight 250ms progress polling (CSS transition interpolates smoothly between ticks)
   useEffect(() => {
     if (!playerReady || !isPlaying) return;
     const interval = window.setInterval(() => {
@@ -1215,7 +1253,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         const liveDuration = player.getDuration();
         const liveCurrent = player.getCurrentTime();
         if (Number.isFinite(liveDuration) && liveDuration > 0) {
-          setDuration(liveDuration);
+          setDuration((prev) => (Math.abs(prev - liveDuration) >= 0.5 ? liveDuration : prev));
         }
         if (Number.isFinite(liveCurrent) && liveCurrent >= 0) {
           const grace = seekGraceRef.current;
@@ -1228,13 +1266,13 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
               setCurrentTime(liveCurrent);
             }
           } else {
-            setCurrentTime(liveCurrent);
+            setCurrentTime((prev) => (Math.abs(prev - liveCurrent) >= 0.2 ? liveCurrent : prev));
           }
         }
       } catch {
         // Ignore
       }
-    }, 100);
+    }, 250);
     return () => window.clearInterval(interval);
   }, [playerReady, isPlaying]);
 
@@ -1853,11 +1891,12 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         >
         {items.map((short, idx) => {
           const isCurrent = idx === activeIndex;
-          const isNearActive = Math.abs(idx - activeIndex) <= 4;
+          const isNearActive = Math.abs(idx - activeIndex) <= 2;
           const isSaved = savedSet.has(short.id);
           const viewsLabel = formatViews(short.viewCount);
           const hidePosterForVideo =
-            isCurrent && isVideoVisible && !hasError && !isScrollingMotion;
+            isCurrent && isVideoVisible && !showBufferingSpinner && !hasError && !isScrollingMotion;
+          const isMidPlaybackBuffer = isCurrent && isVideoVisible && showBufferingSpinner;
 
           if (!isNearActive) {
             return (
@@ -1876,9 +1915,9 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
               data-short-id={short.id}
               className="relative w-full h-full shrink-0 flex items-center justify-center overflow-hidden"
             >
-              {/* Full-Frame Thumbnail Poster */}
+              {/* Full-Frame Thumbnail Poster (also covers YouTube's built-in circular spinner during mid-playback stalls) */}
               <div
-                className={`absolute inset-0 bg-black transition-opacity duration-100 ${
+                className={`absolute inset-0 bg-black transition-opacity duration-75 ${
                   hidePosterForVideo ? 'opacity-0 pointer-events-none' : 'opacity-100'
                 }`}
               >
@@ -1886,7 +1925,11 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
                   src={short.thumbnailUrl}
                   alt={short.title}
                   referrerPolicy="no-referrer"
-                  className={`w-full h-full ${
+                  decoding="async"
+                  fetchPriority={isCurrent ? 'high' : 'auto'}
+                  className={`w-full h-full transition-opacity duration-150 ${
+                    isMidPlaybackBuffer ? 'opacity-60' : 'opacity-100'
+                  } ${
                     isHorizontalMode &&
                     (short.category === 'escola_sabatina' || short.category === 'testemunhos')
                       ? 'object-contain'
@@ -1910,7 +1953,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
                   aria-hidden="true"
                   className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-transparent"
                 >
-                  <CrossSpinner className="w-10 h-10 text-white/95" />
+                  <CrossSpinner className="w-11 h-11 text-white" />
                 </div>
               )}
 
@@ -2163,13 +2206,17 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
               }`}
             >
               <div
-                className="absolute inset-y-0 left-0 bg-white rounded-full pointer-events-none"
+                className={`absolute inset-y-0 left-0 bg-white rounded-full pointer-events-none ${
+                  isScrubbing ? 'transition-none' : 'transition-[width] duration-250 ease-linear'
+                }`}
                 style={{ width: `${progressPercent}%` }}
               />
               <div
                 aria-hidden="true"
-                className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white shadow-[0_0_8px_rgba(0,0,0,0.8)] pointer-events-none transition-transform duration-100 ${
-                  isScrubbing ? 'scale-110' : 'scale-90 group-hover:scale-105'
+                className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white shadow-[0_0_8px_rgba(0,0,0,0.8)] pointer-events-none ${
+                  isScrubbing
+                    ? 'scale-110 transition-transform duration-100'
+                    : 'scale-90 group-hover:scale-105 transition-[left,transform] duration-250 ease-linear'
                 }`}
                 style={{ left: `${progressPercent}%` }}
               />
