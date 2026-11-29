@@ -132,6 +132,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   const slideTimerRef = useRef<number | null>(null);
   const renderedIndexRef = useRef<number>(activeIndex);
   const prevFirstItemIdRef = useRef<string | null>(items[0]?.id ?? null);
+  const prevRenderedVideoIdRef = useRef<string | null>(items[activeIndex]?.id ?? items[0]?.id ?? null);
   const isScrubbingRef = useRef<boolean>(false);
   const seekGraceRef = useRef<{ target: number; until: number } | null>(null);
 
@@ -199,12 +200,17 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
 
   const currentFirstItemId = items[0]?.id ?? null;
   const indexDeltaFromLastRender = activeIndex - renderedIndexRef.current;
+  const didActiveVideoChange = activeVideoId !== prevRenderedVideoIdRef.current;
   const isListReset =
     currentFirstItemId !== prevFirstItemIdRef.current &&
-    indexDeltaFromLastRender !== 0;
+    didActiveVideoChange;
   const isBigNonAdjacentJump =
     indexDeltaFromLastRender !== 0 &&
-    (Math.abs(indexDeltaFromLastRender) > 1 || isListReset);
+    (!didActiveVideoChange || Math.abs(indexDeltaFromLastRender) > 1 || isListReset);
+  const isPendingAdjacentSlide =
+    didActiveVideoChange &&
+    Math.abs(indexDeltaFromLastRender) === 1 &&
+    !isListReset;
 
   const triggerSlideWindow = useCallback((durationMs = 360) => {
     if (slideTimerRef.current) {
@@ -286,20 +292,23 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     [items.length, silenceCurrentVideoImmediately, triggerSlideWindow]
   );
 
-  // Sync rendered index ref & animate adjacent slide changes triggered externally (keyboard, queue, auto-advance)
+  // Sync rendered index/video ref & animate adjacent slide changes triggered externally
   useEffect(() => {
     const prevIdx = renderedIndexRef.current;
     const prevFirst = prevFirstItemIdRef.current;
+    const prevVid = prevRenderedVideoIdRef.current;
     const delta = activeIndex - prevIdx;
-    const listChanged = currentFirstItemId !== prevFirst && delta !== 0;
+    const videoChanged = activeVideoId !== prevVid;
+    const listChanged = currentFirstItemId !== prevFirst && videoChanged;
 
     renderedIndexRef.current = activeIndex;
     prevFirstItemIdRef.current = currentFirstItemId;
+    prevRenderedVideoIdRef.current = activeVideoId;
 
-    if (delta !== 0 && Math.abs(delta) === 1 && !listChanged) {
-      triggerSlideWindow(360);
+    if (videoChanged && Math.abs(delta) === 1 && !listChanged) {
+      triggerSlideWindow(340);
     }
-  }, [activeIndex, currentFirstItemId, triggerSlideWindow]);
+  }, [activeIndex, activeVideoId, currentFirstItemId, triggerSlideWindow]);
 
   const startPlaybackOnPlayer = useCallback(
     (
@@ -340,11 +349,21 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         }
         if (isFirstMount) {
           const initialState = player.getPlayerState();
-          const alreadyStarted = YTStates
-            ? initialState === YTStates.PLAYING || initialState === YTStates.BUFFERING
-            : initialState === 1 || initialState === 3;
-          // Kick UNSTARTED (-1), CUED (5), and PAUSED (2) immediately at onReady without waiting
-          if (!alreadyStarted) {
+          const isInitialPlaying = YTStates
+            ? initialState === YTStates.PLAYING
+            : initialState === 1;
+          const isInitialBuffering = YTStates
+            ? initialState === YTStates.BUFFERING
+            : initialState === 3;
+          if (isInitialPlaying) {
+            hasEnteredPlayableStateRef.current = true;
+            hasPlayedCurrentVideoRef.current = true;
+            setIsPlaying(true);
+            setIsVideoVisible(true);
+            setShowBufferingSpinner(false);
+          } else if (isInitialBuffering) {
+            hasEnteredPlayableStateRef.current = true;
+          } else {
             player.playVideo();
           }
         } else {
@@ -456,16 +475,50 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     [resetPlaybackClock]
   );
 
-  // Sync baseline duration & show CrossSpinner right away while the active video loads/buffers
+  // Reset video visibility & show transparent CrossSpinner whenever the active video changes
   useEffect(() => {
     hasPlayedCurrentVideoRef.current = false;
-    setDuration(fallbackDuration);
+    setIsVideoVisible(false);
+    setIsPlaying(false);
+    setDuration(fallbackDuration > 0 ? fallbackDuration : 0);
     setCurrentTime(0);
     setScrubSeconds(null);
     isScrubbingRef.current = false;
     seekGraceRef.current = null;
     setShowBufferingSpinner(Boolean(activeVideoId));
-  }, [activeVideoId, fallbackDuration]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeVideoId]);
+
+  useEffect(() => {
+    if (fallbackDuration > 0 && duration <= 0) {
+      setDuration(fallbackDuration);
+    }
+  }, [fallbackDuration, duration]);
+
+  // Safety watchdog: never leave poster covering an already-playing YouTube iframe
+  useEffect(() => {
+    if (!playerReady || !activeVideoId || hasError || isVideoVisible) return;
+    const watchdog = window.setInterval(() => {
+      const player = playerRef.current;
+      if (!player || activeVideoIdRef.current !== activeVideoId || currentVideoIdRef.current !== activeVideoId) {
+        return;
+      }
+      try {
+        const state = player.getPlayerState();
+        const loadedId = player.getVideoData?.()?.video_id;
+        if (state === 1 && (!loadedId || loadedId === activeVideoId)) {
+          hasEnteredPlayableStateRef.current = true;
+          hasPlayedCurrentVideoRef.current = true;
+          setIsPlaying(true);
+          setIsVideoVisible(true);
+          setShowBufferingSpinner(false);
+        }
+      } catch {
+        // Ignore transient state errors
+      }
+    }, 120);
+    return () => window.clearInterval(watchdog);
+  }, [playerReady, activeVideoId, hasError, isVideoVisible]);
 
   // Pre-decode thumbnails for adjacent next/prev slides so swiping feels instantaneous
   useEffect(() => {
@@ -1637,16 +1690,16 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   const pullProgress = Math.min(1, pullDistance / pullThreshold);
   const pullTranslateY = isRefreshing ? 14 : Math.min(64, Math.round(pullDistance * 0.45)) - 6;
 
-  // Hide the stationary YouTube iframe layer while finger-dragging or mid-slide so outgoing & incoming posters glide together like TikTok
+  // Hide the stationary YouTube iframe poster gap while finger-dragging or mid-slide so posters glide together cleanly
   const isActivelyDisplaced =
     isDragging && (Math.abs(dragOffsetPx) > 2 || Math.abs(horizontalDragPx) > 2);
   const isScrollingMotion =
-    isActivelyDisplaced || isSliding || indexDeltaFromLastRender !== 0;
+    isActivelyDisplaced || isSliding || isPendingAdjacentSlide;
   const shouldAnimateTrack = !isDragging && !isBigNonAdjacentJump;
-  // Keep the persistent player container at opacity-100 while booting so browsers/WebViews never
-  // throttle iframe decode; the opaque thumbnail poster above it hides the player until BUFFERING/PLAYING.
+  // Always keep the YouTube player layer painted at opacity-100 (opaque z-20 slide posters cover it during swipes)
+  // so Android WebView / Chromium never freezes video frame composition while audio keeps playing.
   const keepPlayerLayerPainted =
-    Boolean(activeVideoId) && !hasError && !isScrollingMotion && !isDocPipActive;
+    Boolean(activeVideoId) && !hasError && !isDocPipActive;
   const horizontalPreviewDirection: -1 | 1 | null =
     horizontalDragPx > 14 && prevCategoryLabel
       ? -1
@@ -1851,15 +1904,13 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
                 className="absolute inset-0 z-10 w-full h-full cursor-pointer focus:outline-none"
               />
 
-              {/* Cross loading/buffering spinner while initial frames decode or stream re-buffers */}
-              {isCurrent && (!isVideoVisible || showBufferingSpinner) && !hasError && !isScrollingMotion && !isDocPipActive && !feedbackState && (
+              {/* Transparent Cross loading/buffering spinner while video decodes or re-buffers */}
+              {isCurrent && (!isVideoVisible || showBufferingSpinner) && !hasError && !isActivelyDisplaced && !isDocPipActive && !feedbackState && (
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center"
+                  className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-transparent"
                 >
-                  <div className="w-12 h-12 rounded-full bg-black/65 backdrop-blur-sm text-white flex items-center justify-center shadow-lg">
-                    <CrossSpinner className="w-6 h-6 text-white" />
-                  </div>
+                  <CrossSpinner className="w-10 h-10 text-white/95" />
                 </div>
               )}
 

@@ -12,6 +12,7 @@ export interface YTPlayer {
   getCurrentTime: () => number;
   getDuration: () => number;
   getPlayerState: () => number;
+  getVideoData?: () => { video_id?: string };
   destroy: () => void;
 }
 

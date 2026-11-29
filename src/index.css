@@ -123,7 +123,7 @@
 
 @keyframes gracaplay-cross-trace {
   0% {
-    stroke-dashoffset: 68;
+    stroke-dashoffset: 34;
   }
   100% {
     stroke-dashoffset: 0;
@@ -132,7 +132,7 @@
 
 @keyframes gracaplay-cross-breathe {
   0%, 100% {
-    opacity: 0.88;
+    opacity: 0.9;
     transform: scale(0.97);
   }
   50% {
@@ -142,12 +142,12 @@
 }
 
 .gracaplay-cross-spinner {
-  animation: gracaplay-cross-breathe 1.6s ease-in-out infinite;
-  filter: drop-shadow(0 0 6px rgba(255, 255, 255, 0.25));
+  animation: gracaplay-cross-breathe 1.4s ease-in-out infinite;
+  filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.85)) drop-shadow(0 0 6px rgba(255, 255, 255, 0.3));
 }
 
 .gracaplay-cross-trace {
-  animation: gracaplay-cross-trace 1.15s linear infinite;
+  animation: gracaplay-cross-trace 0.9s linear infinite;
 }
 
 .gracaplay-wordmark {
@@ -174,7 +174,9 @@
     background-image: none;
     color: #ffffff;
   }
-  *, *::before, *::after {
+  *:not(.gracaplay-cross-spinner):not(.gracaplay-cross-trace),
+  *::before,
+  *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
