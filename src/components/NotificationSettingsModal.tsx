@@ -8,6 +8,7 @@ import type {
 
 const CATEGORY_OPTIONS: Array<{ id: ContentCategory; label: string }> = [
   { id: 'pregacoes', label: 'Pregações e Bíblia' },
+  { id: 'shorts', label: 'Shorts' },
   { id: 'escola_sabatina', label: 'Escola Sabatina (Adultos e Jovens)' },
   { id: 'louvores', label: 'Louvores' },
   { id: 'testemunhos', label: 'Testemunhos' },

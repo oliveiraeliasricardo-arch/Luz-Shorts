@@ -65,6 +65,7 @@ const MAX_CACHED_FEED_ITEMS = 220;
 
 const MAIN_ALL_CATEGORIES: ContentCategory[] = [
   'pregacoes',
+  'shorts',
   'escola_sabatina',
   'louvores',
   'testemunhos',
@@ -135,6 +136,7 @@ function filterFreshUnseenItems(
 
 const ALL_CONTENT_CATEGORIES: ContentCategory[] = [
   'pregacoes',
+  'shorts',
   'escola_sabatina',
   'louvores',
   'testemunhos',
@@ -203,6 +205,7 @@ function extractSessionTopIds(items: ChristianShort[]): string[] {
   }
   const categories: ContentCategory[] = [
     'pregacoes',
+    'shorts',
     'escola_sabatina',
     'louvores',
     'testemunhos',
@@ -220,6 +223,7 @@ function extractSessionTopIds(items: ChristianShort[]): string[] {
 const MOBILE_FILTERS: Array<{ id: ShortCategory; label: string }> = [
   { id: 'all', label: 'Todos' },
   { id: 'pregacoes', label: 'Pregações e Bíblia' },
+  { id: 'shorts', label: 'Shorts' },
   { id: 'escola_sabatina', label: 'Escola Sabatina' },
   { id: 'louvores', label: 'Louvores' },
   { id: 'testemunhos', label: 'Testemunhos' },
@@ -289,6 +293,11 @@ function isCurrentDayPlayableItem(item: ChristianShort): boolean {
       if (item.durationSeconds < minSec) {
         return false;
       }
+    }
+  }
+  if (item.category === 'shorts') {
+    if (item.durationSeconds != null && (item.durationSeconds < 8 || item.durationSeconds > 185)) {
+      return false;
     }
   }
   return (
@@ -451,6 +460,7 @@ export function App() {
   const [hasMoreByCategory, setHasMoreByCategory] = useState<Record<string, boolean>>({
     all: true,
     pregacoes: true,
+    shorts: true,
     escola_sabatina: true,
     louvores: true,
     testemunhos: true,
@@ -874,6 +884,7 @@ export function App() {
       setHasMoreByCategory({
         all: canPaginate,
         pregacoes: true,
+        shorts: true,
         escola_sabatina: true,
         louvores: true,
         testemunhos: true,
@@ -1230,6 +1241,7 @@ export function App() {
   const filteredCatalog = useMemo(() => {
     const counts: Record<ContentCategory, number> = {
       pregacoes: 0,
+      shorts: 0,
       escola_sabatina: 0,
       louvores: 0,
       testemunhos: 0,
@@ -1237,6 +1249,7 @@ export function App() {
     };
     const byCategory: Record<ContentCategory, ChristianShort[]> = {
       pregacoes: [],
+      shorts: [],
       escola_sabatina: [],
       louvores: [],
       testemunhos: [],
@@ -1518,6 +1531,7 @@ export function App() {
     let unseenCount = 0;
     const perMainCat: Record<ContentCategory, number> = {
       pregacoes: 0,
+      shorts: 0,
       escola_sabatina: 0,
       louvores: 0,
       testemunhos: 0,
@@ -1609,7 +1623,9 @@ export function App() {
 
   const categoryNavigation = useMemo(() => {
     const sequence =
-      trimmedSubmittedSearch.length >= 2 ? MOBILE_FILTERS.slice(0, 6) : MOBILE_FILTERS;
+      trimmedSubmittedSearch.length >= 2
+        ? MOBILE_FILTERS.filter((f) => f.id !== 'salvos')
+        : MOBILE_FILTERS;
     const currentIdx = sequence.findIndex((item) => item.id === activeCategory);
     const resolvedIdx = currentIdx >= 0 ? currentIdx : 0;
     const prevItem = resolvedIdx > 0 ? sequence[resolvedIdx - 1] : null;

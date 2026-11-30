@@ -69,6 +69,11 @@ function isCompliantNativeItem(item: ChristianShort): boolean {
       }
     }
   }
+  if (item.category === 'shorts') {
+    if (item.durationSeconds != null && (item.durationSeconds < 8 || item.durationSeconds > 185)) {
+      return false;
+    }
+  }
   if (item.category === 'escola_sabatina') {
     return isEligibleSabbathSchoolShort({
       title: item.title,
@@ -91,6 +96,16 @@ const NATIVE_DISCOVERY_QUERIES: Record<Exclude<ContentCategory, 'escola_sabatina
     'na mira da verdade completo',
     'pr ivan saraiva está escrito',
     'pr gilson brito pregação completa',
+  ],
+  shorts: [
+    'pregação curta adventista #shorts',
+    'evangelho bíblia adventista #shorts',
+    'pr arilton oliveira #shorts',
+    'pr alejandro bullon #shorts',
+    'rodrigo silva #shorts',
+    'na mira da verdade #shorts',
+    'pr ivan saraiva #shorts',
+    'palavra de deus novo tempo #shorts',
   ],
   louvores: [
     'novo hinário adventista hino',
@@ -141,7 +156,11 @@ async function verifyNativeNullItems(
 ): Promise<ChristianShort[]> {
   const candidates = items.filter((item) => {
     if (item.durationSeconds != null) return false;
-    return item.category === 'feliz7play' || item.category === 'pregacoes';
+    return (
+      item.category === 'feliz7play' ||
+      item.category === 'pregacoes' ||
+      item.category === 'shorts'
+    );
   });
   const toCheck = candidates
     .filter((item) => !nativeWatchCache.has(item.id))
@@ -266,12 +285,17 @@ export async function fetchShortsOnNativeDevice(
   const discoveryCats: ContentCategory[] =
     targetCategory && targetCategory !== 'all'
       ? [targetCategory, targetCategory]
-      : ['pregacoes', 'louvores', 'escola_sabatina', 'testemunhos', 'feliz7play'];
+      : ['pregacoes', 'shorts', 'louvores', 'escola_sabatina', 'testemunhos', 'feliz7play'];
   const entropy = Math.abs((seed ?? 0) + (randomOffset ?? 0) + pageIndex * 7);
   discoveryCats.forEach((cat, idx) => {
     const queries = getNativeDiscoveryQueries(cat);
     const q = queries[(entropy + idx) % queries.length];
-    const sp = cat === 'escola_sabatina' ? '&sp=EgIIAw%253D%253D' : '&sp=EgIIBA%253D%253D';
+    const sp =
+      cat === 'escola_sabatina'
+        ? '&sp=EgIIAw%253D%253D'
+        : cat === 'shorts'
+        ? '&sp=EgIYAQ%253D%253D'
+        : '&sp=EgIIBA%253D%253D';
     requests.push(
       (async () => {
         const html = await nativeFetchText(
@@ -309,7 +333,7 @@ export async function fetchShortsOnNativeDevice(
   const checkCats: ContentCategory[] =
     targetCategory && targetCategory !== 'all'
       ? [targetCategory]
-      : ['pregacoes', 'escola_sabatina', 'louvores', 'testemunhos', 'feliz7play'];
+      : ['pregacoes', 'shorts', 'escola_sabatina', 'louvores', 'testemunhos', 'feliz7play'];
   const sliceIds = new Set(unseenItems.map((i) => i.id));
   for (const cat of checkCats) {
     if (unseenItems.some((i) => i.category === cat)) continue;

@@ -441,7 +441,7 @@ public class VideoCheckReceiver extends BroadcastReceiver {
       return;
     }
 
-    String categoriesCsv = prefs.getString("categories", "pregacoes,escola_sabatina,louvores,testemunhos,feliz7play");
+    String categoriesCsv = prefs.getString("categories", "pregacoes,shorts,escola_sabatina,louvores,testemunhos,feliz7play");
     String apiBaseUrl = prefs.getString("apiBaseUrl", "");
     String knownCsv = prefs.getString("knownIds", "");
     List<String> knownList = new ArrayList<>();
@@ -522,6 +522,7 @@ public class VideoCheckReceiver extends BroadcastReceiver {
 
   private static String categoryLabel(String category) {
     if ("pregacoes".equals(category)) return "Pregações e Bíblia";
+    if ("shorts".equals(category)) return "Shorts";
     if ("escola_sabatina".equals(category)) return "Escola Sabatina";
     if ("louvores".equals(category)) return "Louvores";
     if ("testemunhos".equals(category)) return "Testemunhos";
@@ -642,7 +643,7 @@ public class VideoCheckReceiver extends BroadcastReceiver {
   private static List<VideoCandidate> fetchCandidatesFromRss(String categoriesCsv) {
     List<VideoCandidate> list = Collections.synchronizedList(new ArrayList<>());
     Set<String> selected = new HashSet<>(Arrays.asList(
-      (categoriesCsv == null ? "pregacoes,louvores,feliz7play" : categoriesCsv).split(",")
+      (categoriesCsv == null ? "pregacoes,shorts,louvores,feliz7play" : categoriesCsv).split(",")
     ));
 
     // Each entry: { feedUrl, category, channelTitle }
@@ -668,6 +669,34 @@ public class VideoCheckReceiver extends BroadcastReceiver {
         "https://www.youtube.com/feeds/videos.xml?playlist_id=UULFkSu5ibA15OcBWTjop72dPA",
         "pregacoes",
         "Terceiro Anjo"
+      });
+    }
+    if (selected.contains("shorts")) {
+      // UUSH playlists fetch strictly Adventist short Gospel/Bible/preaching videos
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?playlist_id=UUSH_OaSsAydgSIjUtjYn9qLog",
+        "shorts",
+        "Rede Novo Tempo"
+      });
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?playlist_id=UUSHs5jiNO6fntcZcCn7sUO6VA",
+        "shorts",
+        "Pr. Alejandro Bullón"
+      });
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?playlist_id=UUSH03Y0ieYROxw1FxCoDaSF9g",
+        "shorts",
+        "Pr. Arilton Oliveira"
+      });
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?playlist_id=UUSHIa6p9HWw1hEEfHzfJOcSbA",
+        "shorts",
+        "Na Mira da Verdade"
+      });
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?playlist_id=UUSHn4M9vLHegNuqM8tnL872cA",
+        "shorts",
+        "Rodrigo Silva Arqueologia"
       });
     }
     if (selected.contains("louvores")) {
@@ -758,6 +787,15 @@ public class VideoCheckReceiver extends BroadcastReceiver {
             lower.contains("trecho") ||
             lower.contains("parte 1") ||
             lower.contains("parte 2")
+          )) {
+            continue;
+          }
+          if ("shorts".equals(feed[1]) && (
+            !href.contains("/shorts/") ||
+            lower.contains("parte 1") ||
+            lower.contains("parte 2") ||
+            lower.contains("inscri") ||
+            lower.contains("convite")
           )) {
             continue;
           }

@@ -1,5 +1,6 @@
 export type ContentCategory =
   | 'pregacoes'
+  | 'shorts'
   | 'escola_sabatina'
   | 'louvores'
   | 'testemunhos'

@@ -19,28 +19,28 @@ export const ADVENTIST_CHANNELS: CuratedChannelSpec[] = [
     title: 'Rede Novo Tempo de Comunicação',
     doctrineScope: 'adventista',
     defaultCategory: 'pregacoes',
-    allowInCategories: ['pregacoes', 'escola_sabatina', 'testemunhos'],
+    allowInCategories: ['pregacoes', 'shorts', 'escola_sabatina', 'testemunhos'],
   },
   {
     id: 'UCJAO3KgZdEhCqwpkZyAYY6A',
     title: 'Adventistas Brasil',
     doctrineScope: 'adventista',
     defaultCategory: 'pregacoes',
-    allowInCategories: ['pregacoes', 'testemunhos'],
+    allowInCategories: ['pregacoes', 'shorts', 'testemunhos'],
   },
   {
     id: 'UCIa6p9HWw1hEEfHzfJOcSbA',
     title: 'Na Mira da Verdade',
     doctrineScope: 'adventista',
     defaultCategory: 'pregacoes',
-    allowInCategories: ['pregacoes'],
+    allowInCategories: ['pregacoes', 'shorts'],
   },
   {
     id: 'UCn4M9vLHegNuqM8tnL872cA',
     title: 'Rodrigo Silva Arqueologia',
     doctrineScope: 'adventista',
     defaultCategory: 'pregacoes',
-    allowInCategories: ['pregacoes'],
+    allowInCategories: ['pregacoes', 'shorts'],
   },
   {
     id: 'UCLb09BPgh7xrswJRgYQthuw',
@@ -96,7 +96,7 @@ export const ADVENTIST_CHANNELS: CuratedChannelSpec[] = [
     title: 'Rádio Novo Tempo',
     doctrineScope: 'adventista',
     defaultCategory: 'pregacoes',
-    allowInCategories: ['pregacoes', 'escola_sabatina'],
+    allowInCategories: ['pregacoes', 'shorts', 'escola_sabatina'],
   },
   {
     id: 'UCqBWNMZ4WSSOvCiC4qRhz7Q',
@@ -110,56 +110,56 @@ export const ADVENTIST_CHANNELS: CuratedChannelSpec[] = [
     title: 'Adventismo Vivo',
     doctrineScope: 'adventista',
     defaultCategory: 'pregacoes',
-    allowInCategories: ['pregacoes'],
+    allowInCategories: ['pregacoes', 'shorts'],
   },
   {
     id: 'UCslQjMJUdi2CurBP0Fveqvw',
     title: 'Paulistasul',
     doctrineScope: 'adventista',
     defaultCategory: 'pregacoes',
-    allowInCategories: ['pregacoes'],
+    allowInCategories: ['pregacoes', 'shorts'],
   },
   {
     id: 'UCQ62PZK_94Rr8i96vJkYNXw',
     title: 'Adventistas Sudeste',
     doctrineScope: 'adventista',
     defaultCategory: 'pregacoes',
-    allowInCategories: ['pregacoes', 'testemunhos'],
+    allowInCategories: ['pregacoes', 'shorts', 'testemunhos'],
   },
   {
     id: 'UCwR4Dq46B1a0Ce2RnahKLDw',
     title: 'Adventistas Sul',
     doctrineScope: 'adventista',
     defaultCategory: 'pregacoes',
-    allowInCategories: ['pregacoes', 'testemunhos', 'louvores'],
+    allowInCategories: ['pregacoes', 'shorts', 'testemunhos', 'louvores'],
   },
   {
     id: 'UCoWb0aR2SIR4UnizdQ37tiw',
     title: 'Adventistas Nordeste',
     doctrineScope: 'adventista',
     defaultCategory: 'pregacoes',
-    allowInCategories: ['pregacoes', 'testemunhos'],
+    allowInCategories: ['pregacoes', 'shorts', 'testemunhos'],
   },
   {
     id: 'UCXgUPYQ33A2ZI6WZja6uFBw',
     title: 'Adventistas Centro-Oeste',
     doctrineScope: 'adventista',
     defaultCategory: 'pregacoes',
-    allowInCategories: ['pregacoes', 'testemunhos'],
+    allowInCategories: ['pregacoes', 'shorts', 'testemunhos'],
   },
   {
     id: 'UCtHb-m1Jb5ZZoFb33husTBA',
     title: 'Adventistas Norte',
     doctrineScope: 'adventista',
     defaultCategory: 'pregacoes',
-    allowInCategories: ['pregacoes', 'testemunhos'],
+    allowInCategories: ['pregacoes', 'shorts', 'testemunhos'],
   },
   {
     id: 'UC5O76sK8ffuQBHuPlB0QmeA',
     title: 'Adventistas SP',
     doctrineScope: 'adventista',
     defaultCategory: 'pregacoes',
-    allowInCategories: ['pregacoes', 'testemunhos', 'louvores'],
+    allowInCategories: ['pregacoes', 'shorts', 'testemunhos', 'louvores'],
   },
   {
     id: 'UC8PS8EsZsWXOQ1YmlJwCaYw',
@@ -201,21 +201,21 @@ export const ADVENTIST_CHANNELS: CuratedChannelSpec[] = [
     title: 'Arilton Oliveira - Oficial',
     doctrineScope: 'adventista',
     defaultCategory: 'pregacoes',
-    allowInCategories: ['pregacoes', 'escola_sabatina'],
+    allowInCategories: ['pregacoes', 'shorts', 'escola_sabatina'],
   },
   {
     id: 'UCkSu5ibA15OcBWTjop72dPA',
     title: 'Terceiro Anjo',
     doctrineScope: 'adventista',
     defaultCategory: 'pregacoes',
-    allowInCategories: ['pregacoes'],
+    allowInCategories: ['pregacoes', 'shorts'],
   },
   {
     id: 'UCs5jiNO6fntcZcCn7sUO6VA',
     title: 'Pastor Bullón em Português - Canal Oficial',
     doctrineScope: 'adventista',
     defaultCategory: 'pregacoes',
-    allowInCategories: ['pregacoes'],
+    allowInCategories: ['pregacoes', 'shorts'],
   },
   {
     id: 'UCxDYiN3jS_3EuPSjhj1utbg',
@@ -438,6 +438,7 @@ const CHANNEL_BY_ID = new Map(ALL_CURATED_CHANNELS.map((c) => [c.id, c]));
 
 const CATEGORY_LABELS: Record<ContentCategory, string> = {
   pregacoes: 'Pregações e Bíblia',
+  shorts: 'Shorts',
   escola_sabatina: 'Escola Sabatina',
   louvores: 'Louvor',
   testemunhos: 'Testemunho',
@@ -450,6 +451,7 @@ export function normalizeContentCategory(raw?: string | null): ContentCategory |
   if (trimmed === 'biblia') return 'pregacoes';
   if (
     trimmed === 'pregacoes' ||
+    trimmed === 'shorts' ||
     trimmed === 'escola_sabatina' ||
     trimmed === 'louvores' ||
     trimmed === 'testemunhos' ||
@@ -1507,6 +1509,9 @@ const NON_BIBLICAL_KIDS_NOISE_RE =
 const INCOMPLETE_PREGACAO_RE =
   /(?:#shorts?\b|\/shorts\/|\b(cortes?|trechos?|recortes?|p[ií]lulas?|melhores\s+momentos|teasers?|trailers?|resumo\s+r[aá]pido|em\s+1\s*min(?:uto)?|1\s*minuto\s+com)\b|(?:^|[\s([\-|–:])(?:parte|part|pt\.?)\s*\d+(?:\s*(?:de|\/)\s*\d+)?(?=$|[\s)\]\-|–.,!:]))/i;
 
+const SHORT_BLOCKED_CLIP_RE =
+  /(?:\b(teasers?|trailers?|convite|inscri[cç][oõ]es|garanta seu ingresso)\b|(?:^|[\s([\-|–:])(?:parte|part|pt\.?)\s*\d+(?:\s*(?:de|\/)\s*\d+)?(?=$|[\s)\]\-|–.,!:]))/i;
+
 export function isIncompletePregacaoEntry(
   title: string,
   description = '',
@@ -1527,10 +1532,22 @@ export function classifyShort(
   title: string,
   description: string,
   hintCategory?: ContentCategory,
-  options?: { searchMode?: boolean; publishedAt?: string }
+  options?: {
+    searchMode?: boolean;
+    publishedAt?: string;
+    isShortFormat?: boolean;
+    durationSeconds?: number | null;
+  }
 ): { category: ContentCategory; doctrineScope: DoctrineScope } | null {
   const searchMode = Boolean(options?.searchMode);
+  const durSec = options?.durationSeconds;
+  const hasShortDuration = typeof durSec === 'number' && durSec > 0 && durSec <= 185;
+  const isLongDuration = typeof durSec === 'number' && durSec > 185;
   const combined = `${title} ${description}`;
+  const isShortFormat =
+    Boolean(options?.isShortFormat) ||
+    /#shorts?\b|\/shorts\//i.test(combined) ||
+    hasShortDuration;
   const fullContext = `${channelTitle} ${combined}`;
 
   if (containsBlockedTerms(fullContext, BLOCKED_GENERAL_TERMS)) {
@@ -1661,6 +1678,15 @@ export function classifyShort(
     !isSabbathSchoolStudy &&
     (!searchMode || hasStrongMusicTag || (!isExplicitTestimony && !isBibleTitle && !isStrictSermon && !isBiblicalAnimation));
 
+  const isGospelBibleOrSermonTopic =
+    isStrictSermon ||
+    isBibleTitle ||
+    isBibleDesc ||
+    isUnifiedPregacoesChannel ||
+    /\b(evangelho|palavra de deus|devocional|medita[cç][aã]o|vers[ií]culo|salmo|ora[cç][aã]o|jesus|cristo|b[ií]bli[ao]?s?|prega[cç][aã]o|serm[aã]o|f[eé]|salva[cç][aã]o|gra[cç]a|profecia|apocalipse|esperan[cç]a)\b/i.test(
+      `${title} ${description.slice(0, 320)}`
+    );
+
   let detectedCategory: ContentCategory | null = null;
 
   if (isFeliz7PlayChannel) {
@@ -1698,6 +1724,17 @@ export function classifyShort(
   } else if (isExplicitTestimony) {
     detectedCategory = 'testemunhos';
   } else if (
+    (isShortFormat || hintCategory === 'shorts') &&
+    !isLongDuration &&
+    !hasStrongMusicTag &&
+    !isSong &&
+    !SHORT_BLOCKED_CLIP_RE.test(title) &&
+    !NON_SERMON_PATTERNS.some((re) => re.test(title)) &&
+    !NON_SERMON_PATTERNS.some((re) => re.test(description.slice(0, 220))) &&
+    isGospelBibleOrSermonTopic
+  ) {
+    detectedCategory = 'shorts';
+  } else if (
     isStrictSermon ||
     isBibleTitle ||
     (isUnifiedPregacoesChannel && !isSong && !NON_SERMON_PATTERNS.some((re) => re.test(title)))
@@ -1722,14 +1759,20 @@ export function classifyShort(
   ) {
     detectedCategory = 'pregacoes';
   } else if (searchMode && adventist && !NON_SERMON_PATTERNS.some((re) => re.test(title))) {
-    detectedCategory = hintCategory === 'escola_sabatina' ? 'escola_sabatina' : 'pregacoes';
+    detectedCategory =
+      hintCategory === 'escola_sabatina'
+        ? 'escola_sabatina'
+        : isShortFormat || hintCategory === 'shorts'
+        ? 'shorts'
+        : 'pregacoes';
   } else {
     return null;
   }
 
-  // Pregações e Bíblia (pregacoes), Escola Sabatina (escola_sabatina), and Feliz7Play MUST adhere strictly to Seventh-day Adventist doctrine
+  // Pregações e Bíblia (pregacoes), Shorts (shorts), Escola Sabatina (escola_sabatina), and Feliz7Play MUST adhere strictly to Seventh-day Adventist doctrine
   if (
     detectedCategory === 'pregacoes' ||
+    detectedCategory === 'shorts' ||
     detectedCategory === 'escola_sabatina' ||
     detectedCategory === 'feliz7play'
   ) {
@@ -1741,7 +1784,13 @@ export function classifyShort(
     }
     if (
       detectedCategory === 'pregacoes' &&
-      isIncompletePregacaoEntry(title, description)
+      (isIncompletePregacaoEntry(title, description) || isShortFormat)
+    ) {
+      return null;
+    }
+    if (
+      detectedCategory === 'shorts' &&
+      (isLongDuration || SHORT_BLOCKED_CLIP_RE.test(title))
     ) {
       return null;
     }
@@ -1967,15 +2016,28 @@ export function parseChannelRssXml(
     if (isUpcomingOrPremiereEntry(title, description, publishedAt)) continue;
 
     const authorName = extractXmlTag(entry, 'name') || spec.title;
+    const isShortLink = linkHref.includes('/shorts/');
+    const rssHintCategory =
+      isDedicatedShortsPlaylist && spec.allowInCategories.includes('shorts')
+        ? 'shorts'
+        : undefined;
 
-    const classified = classifyShort(spec.id, authorName, title, description, undefined, {
-      publishedAt,
-    });
+    const classified = classifyShort(
+      spec.id,
+      authorName,
+      title,
+      description,
+      rssHintCategory,
+      {
+        publishedAt,
+        isShortFormat: isDedicatedShortsPlaylist || isShortLink,
+      }
+    );
     if (!classified) continue;
 
     // Allow full-length videos for Louvores, Pregações, Feliz7Play, and explicit Testemunhos;
-    // reject /shorts/ links on Louvores and Pregações RSS so short promos & sermon clips never slip in.
-    const isShortLink = linkHref.includes('/shorts/');
+    // reject /shorts/ links on Louvores and Pregações RSS so short promos & sermon clips never slip in,
+    // while routing Adventist short Gospel/Bible/preaching videos exclusively into 'shorts'.
     if (classified.category === 'louvores' && isShortLink) {
       continue;
     }
@@ -2189,6 +2251,7 @@ export async function fetchFastBootstrapRssWithAdapter(
 ): Promise<ChristianShort[]> {
   const categories: ContentCategory[] = [
     'pregacoes',
+    'shorts',
     'louvores',
     'testemunhos',
     'escola_sabatina',
@@ -2198,6 +2261,24 @@ export async function fetchFastBootstrapRssWithAdapter(
   const addedChannelIds = new Set<string>();
 
   for (const cat of categories) {
+    if (cat === 'shorts') {
+      const shortsChannels = ADVENTIST_CHANNELS.filter((c) =>
+        c.allowInCategories.includes('shorts')
+      ).slice(0, 2);
+      for (const spec of shortsChannels) {
+        const uushUrl = `https://www.youtube.com/feeds/videos.xml?playlist_id=UUSH${spec.id.slice(2)}`;
+        tasks.push(
+          (async () => {
+            const xml = await fetchXml(uushUrl);
+            if (!xml || !xml.includes('<entry>')) return [];
+            return parseChannelRssXml(xml, spec, true, false).filter(
+              (item) => item.category === 'shorts'
+            );
+          })()
+        );
+      }
+      continue;
+    }
     const matching = ALL_CURATED_CHANNELS.filter((c) => c.defaultCategory === cat);
     const limit = cat === 'pregacoes' || cat === 'louvores' ? 2 : 1;
     for (const spec of matching.slice(0, limit)) {
@@ -2336,6 +2417,19 @@ export async function fetchCuratedRssWithAdapter(
           return parseChannelRssXml(xml, spec, false, allowFull);
         })()
       );
+      if (spec.allowInCategories.includes('shorts')) {
+        tasks.push(
+          (async () => {
+            const uushXml = await fetchXml(
+              `https://www.youtube.com/feeds/videos.xml?playlist_id=${uushPlaylistId}`
+            );
+            if (!uushXml || !uushXml.includes('<entry>')) return [];
+            return parseChannelRssXml(uushXml, spec, true, false).filter(
+              (item) => item.category === 'shorts'
+            );
+          })()
+        );
+      }
       continue;
     }
 
@@ -2346,6 +2440,7 @@ export async function fetchCuratedRssWithAdapter(
       spec.defaultCategory === 'escola_sabatina'
     ) {
       // Sermons (UULF complete videos), Worship, Feliz7Play & Escola Sabatina: fetch full-length uploads
+      // plus dedicated UUSH Shorts playlist for Adventist preaching/Bible channels.
       tasks.push(
         (async () => {
           const collected: ChristianShort[] = [];
@@ -2353,7 +2448,12 @@ export async function fetchCuratedRssWithAdapter(
             spec.defaultCategory === 'pregacoes'
               ? `https://www.youtube.com/feeds/videos.xml?playlist_id=${uulfPlaylistId}`
               : `https://www.youtube.com/feeds/videos.xml?channel_id=${spec.id}`;
-          const primaryXml = await fetchXml(primaryUrl);
+          const uushUrl = `https://www.youtube.com/feeds/videos.xml?playlist_id=${uushPlaylistId}`;
+          const [primaryRes, uushRes] = await Promise.allSettled([
+            fetchXml(primaryUrl),
+            spec.allowInCategories.includes('shorts') ? fetchXml(uushUrl) : Promise.resolve(null),
+          ]);
+          const primaryXml = primaryRes.status === 'fulfilled' ? primaryRes.value : null;
           if (primaryXml && primaryXml.includes('<entry>')) {
             collected.push(...parseChannelRssXml(primaryXml, spec, false, true));
           } else if (spec.defaultCategory === 'pregacoes') {
@@ -2363,6 +2463,14 @@ export async function fetchCuratedRssWithAdapter(
             if (fallbackXml && fallbackXml.includes('<entry>')) {
               collected.push(...parseChannelRssXml(fallbackXml, spec, false, true));
             }
+          }
+          const uushXml = uushRes.status === 'fulfilled' ? uushRes.value : null;
+          if (uushXml && uushXml.includes('<entry>')) {
+            collected.push(
+              ...parseChannelRssXml(uushXml, spec, true, false).filter(
+                (item) => item.category === 'shorts'
+              )
+            );
           }
           return collected;
         })()
@@ -2703,7 +2811,11 @@ export function getDiversityActorKey(item: ChristianShort): string {
     ? `channel:${foldedChannelId}`
     : `channel:${foldedChannelTitle || 'unknown'}`;
 
-  if (item.category !== 'pregacoes' && item.category !== 'escola_sabatina') {
+  if (
+    item.category !== 'pregacoes' &&
+    item.category !== 'shorts' &&
+    item.category !== 'escola_sabatina'
+  ) {
     return fallbackChannelKey;
   }
 
@@ -3052,6 +3164,7 @@ export function buildTieredDiverseFeed(
   const rng = seed !== undefined ? createSeededRng(seed) : Math.random;
   const categories: ContentCategory[] = [
     'pregacoes',
+    'shorts',
     'escola_sabatina',
     'louvores',
     'testemunhos',
@@ -3063,6 +3176,7 @@ export function buildTieredDiverseFeed(
 
   const categoryStreams: Record<ContentCategory, ChristianShort[]> = {
     pregacoes: [],
+    shorts: [],
     escola_sabatina: [],
     louvores: [],
     testemunhos: [],
@@ -3144,6 +3258,7 @@ export function formatFilteredResponse(
 
   const categoryCounts: Record<ContentCategory, number> = {
     pregacoes: 0,
+    shorts: 0,
     escola_sabatina: 0,
     louvores: 0,
     testemunhos: 0,
@@ -3356,7 +3471,11 @@ export function extractCuratedItemsFromYoutubeSearchHtml(
         title,
         description,
         hintCategory,
-        { publishedAt }
+        {
+          publishedAt,
+          isShortFormat: durSec != null && durSec > 0 && durSec <= 185,
+          durationSeconds: durSec,
+        }
       );
       if (!classified) return;
       if (durSec != null) {
@@ -3367,6 +3486,8 @@ export function extractCuratedItemsFromYoutubeSearchHtml(
             );
           const minSec = isCompleteStudy ? 420 : 900;
           if (durSec < minSec) return;
+        } else if (classified.category === 'shorts') {
+          if (durSec < 8 || durSec > 185) return;
         } else if (classified.category === 'louvores') {
           if (durSec < 45 || durSec > 7200) return;
         } else if (durSec < 20) {

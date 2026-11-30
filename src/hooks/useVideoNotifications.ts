@@ -6,6 +6,7 @@ const LAST_LOCAL_NOTIFIED_KEY = 'gracaplay_local_notified_ids_v1';
 
 const ALL_CATEGORIES: ContentCategory[] = [
   'pregacoes',
+  'shorts',
   'escola_sabatina',
   'louvores',
   'testemunhos',

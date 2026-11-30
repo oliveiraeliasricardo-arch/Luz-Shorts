@@ -1,5 +1,5 @@
 import React from 'react';
-import { Bell, BellRing, BookOpen, Bookmark, Clapperboard, HeartHandshake, Mic, Music, Sparkles } from 'lucide-react';
+import { Bell, BellRing, BookOpen, Bookmark, Clapperboard, HeartHandshake, Mic, Music, Sparkles, Zap } from 'lucide-react';
 import { SearchBoxWithSuggestions } from './SearchBoxWithSuggestions';
 import type { ChristianShort, ContentCategory, ShortCategory } from '../types/shorts';
 
@@ -39,6 +39,12 @@ const CATEGORIES: Array<{
     label: 'Pregações e Bíblia',
     subtitle: 'Sermões e estudos · Adventista',
     Icon: Mic,
+  },
+  {
+    id: 'shorts',
+    label: 'Shorts',
+    subtitle: 'Bíblia, evangelho e pregações · Curtos',
+    Icon: Zap,
   },
   {
     id: 'escola_sabatina',
@@ -168,7 +174,7 @@ export const ShortsSidebar: React.FC<ShortsSidebarProps> = React.memo(({
           Critério de Curadoria
         </h2>
         <p className="text-xs text-zinc-400 leading-relaxed">
-          Pregações e Bíblia, Escola Sabatina (Adultos e Jovens), Feliz7Play e
+          Pregações e Bíblia, Shorts, Escola Sabatina (Adultos e Jovens), Feliz7Play e
           animações bíblicas seguem exclusivamente a doutrina Adventista do Sétimo Dia.
         </p>
         <p className="text-xs text-zinc-400 leading-relaxed">

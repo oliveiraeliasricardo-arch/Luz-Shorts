@@ -15,6 +15,7 @@ const webpush = require('web-push') as typeof import('web-push');
 
 const ALL_CATEGORIES: ContentCategory[] = [
   'pregacoes',
+  'shorts',
   'escola_sabatina',
   'louvores',
   'testemunhos',
@@ -23,6 +24,7 @@ const ALL_CATEGORIES: ContentCategory[] = [
 
 const CATEGORY_LABELS: Record<ContentCategory, string> = {
   pregacoes: 'Pregações e Bíblia',
+  shorts: 'Shorts',
   escola_sabatina: 'Escola Sabatina',
   louvores: 'Louvores',
   testemunhos: 'Testemunhos',
@@ -44,6 +46,11 @@ function isNotificationEligibleVideo(item: ChristianShort): boolean {
       return false;
     }
     if (item.durationSeconds != null && item.durationSeconds < 420) {
+      return false;
+    }
+  }
+  if (item.category === 'shorts') {
+    if (item.durationSeconds != null && (item.durationSeconds < 8 || item.durationSeconds > 185)) {
       return false;
     }
   }

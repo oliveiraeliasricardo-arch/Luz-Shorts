@@ -296,7 +296,7 @@ function parseOptionalIntParam(raw: unknown): number | undefined {
               .filter(Boolean)
           : undefined;
       const items = await getLatestReleasesForSync(
-        rawCats as Array<'pregacoes' | 'escola_sabatina' | 'louvores' | 'testemunhos' | 'feliz7play'> | undefined,
+        rawCats as Array<'pregacoes' | 'shorts' | 'escola_sabatina' | 'louvores' | 'testemunhos' | 'feliz7play'> | undefined,
         8
       );
       res.json({ items, checkedAt: new Date().toISOString() });
