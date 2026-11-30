@@ -45,8 +45,17 @@ function isNotificationEligibleVideo(item: ChristianShort): boolean {
     if (isIncompletePregacaoEntry(item.title, item.description)) {
       return false;
     }
-    if (item.durationSeconds != null && item.durationSeconds < 420) {
-      return false;
+    if (item.durationSeconds != null) {
+      const isCompleteStudy =
+        item.channelId === 'UCIa6p9HWw1hEEfHzfJOcSbA' ||
+        item.channelId === 'UCn4M9vLHegNuqM8tnL872cA' ||
+        /\b(na mira da verdade|evid[eê]ncias|rodrigo silva|estudo b[ií]blico|arqueologia)\b/i.test(
+          `${item.channelTitle} ${item.title}`
+        );
+      const minSec = isCompleteStudy ? 420 : 900;
+      if (item.durationSeconds < minSec) {
+        return false;
+      }
     }
   }
   if (item.category === 'shorts') {
@@ -265,6 +274,8 @@ function buildVideoNotificationPayload(video: ChristianShort, extraCount = 0) {
     image: video.thumbnailUrl || undefined,
     tag: `gracaplay-new-${video.id}`,
     videoId: video.id,
+    videoTitle: video.title,
+    channelTitle: video.channelTitle,
     category: video.category,
     url: `/?v=${encodeURIComponent(video.id)}`,
   });
@@ -336,6 +347,8 @@ export async function sendTestPushToEndpoint(
         tag: `gracaplay-test-${Date.now()}`,
         renotify: true,
         videoId: sampleVideo.id,
+        videoTitle: sampleVideo.title,
+        channelTitle: sampleVideo.channelTitle,
         category: sampleVideo.category,
         url: `/?v=${encodeURIComponent(sampleVideo.id)}`,
       })

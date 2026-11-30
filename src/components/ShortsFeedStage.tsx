@@ -44,6 +44,7 @@ interface ShortsFeedStageProps {
   onEnded: () => void;
   onUnplayableVideo?: (videoId: string) => void;
   onStepCategory?: (direction: -1 | 1) => void;
+  onVideoPlaybackStarted?: (videoId: string) => void;
 }
 
 function formatViews(views: number | null): string | null {
@@ -89,6 +90,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   onEnded,
   onUnplayableVideo,
   onStepCategory,
+  onVideoPlaybackStarted,
 }) => {
   const playerSlotRef = useRef<HTMLDivElement | null>(null);
   const playerHostElRef = useRef<HTMLDivElement | null>(null);
@@ -102,6 +104,8 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   const autoplayCheckTimerRef = useRef<number | null>(null);
   const premiereGuardTimerRef = useRef<number | null>(null);
   const errorSkipTimerRef = useRef<number | null>(null);
+  const midBufferTimerRef = useRef<number | null>(null);
+  const loadStartedAtRef = useRef<number>(0);
   const hasEnteredPlayableStateRef = useRef<boolean>(false);
   const wheelLockUntilRef = useRef<number>(0);
   const horizontalWheelLockUntilRef = useRef<number>(0);
@@ -168,6 +172,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   const autoAdvanceRef = useRef(autoAdvance);
   const isRefreshingRef = useRef(isRefreshing);
   const effectiveDurationRef = useRef(effectiveDuration);
+  const fallbackDurationRef = useRef(fallbackDuration);
   const currentTimeRef = useRef(currentTime);
   const hasErrorRef = useRef(hasError);
   const hasPlayedCurrentVideoRef = useRef(false);
@@ -179,6 +184,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   const onAudioUnlockedRef = useRef(onAudioUnlocked);
   const onActiveIndexChangeRef = useRef(onActiveIndexChange);
   const onStepCategoryRef = useRef(onStepCategory);
+  const onVideoPlaybackStartedRef = useRef(onVideoPlaybackStarted);
 
   activeVideoIdRef.current = activeVideoId;
   activeIndexRef.current = activeIndex;
@@ -187,6 +193,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   autoAdvanceRef.current = autoAdvance;
   isRefreshingRef.current = isRefreshing;
   effectiveDurationRef.current = effectiveDuration;
+  fallbackDurationRef.current = fallbackDuration;
   currentTimeRef.current = currentTime;
   hasErrorRef.current = hasError;
   prevCategoryLabelRef.current = prevCategoryLabel;
@@ -197,6 +204,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   onAudioUnlockedRef.current = onAudioUnlocked;
   onActiveIndexChangeRef.current = onActiveIndexChange;
   onStepCategoryRef.current = onStepCategory;
+  onVideoPlaybackStartedRef.current = onVideoPlaybackStarted;
 
   const currentFirstItemId = items[0]?.id ?? null;
   const indexDeltaFromLastRender = activeIndex - renderedIndexRef.current;
@@ -261,6 +269,10 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         window.clearTimeout(errorSkipTimerRef.current);
         errorSkipTimerRef.current = null;
       }
+      if (midBufferTimerRef.current) {
+        window.clearTimeout(midBufferTimerRef.current);
+        midBufferTimerRef.current = null;
+      }
       if (!stopPlayer) return;
       const player = playerRef.current;
       if (!player) return;
@@ -291,8 +303,14 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       audioUnlockedRef.current = true;
       onAudioUnlockedRef.current();
 
-      // Trigger loadVideoById synchronously inside the user gesture for faster startup & instant audio unlock
+      // Update active refs before synchronous loadVideoById so instant YouTube state events aren't misattributed
       const nextItem = items[clamped];
+      activeIndexRef.current = clamped;
+      if (nextItem?.id) {
+        activeVideoIdRef.current = nextItem.id;
+      }
+
+      // Trigger loadVideoById synchronously inside the user gesture for faster startup & instant audio unlock
       if (
         nextItem?.id &&
         playerRef.current &&
@@ -333,9 +351,10 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       player: YTPlayer,
       videoId: string,
       isFirstMount: boolean,
-      YTStates?: { PLAYING: number; BUFFERING: number }
+      YTStates?: { PLAYING: number; BUFFERING: number; CUED?: number }
     ) => {
       currentVideoIdRef.current = videoId;
+      loadStartedAtRef.current = Date.now();
       hasEnteredPlayableStateRef.current = false;
       hasPlayedCurrentVideoRef.current = false;
       setHasError(false);
@@ -355,6 +374,10 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         window.clearTimeout(errorSkipTimerRef.current);
         errorSkipTimerRef.current = null;
       }
+      if (midBufferTimerRef.current) {
+        window.clearTimeout(midBufferTimerRef.current);
+        midBufferTimerRef.current = null;
+      }
 
       try {
         const isNative = isNativeCapacitorApp();
@@ -373,50 +396,35 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
           const isInitialBuffering = YTStates
             ? initialState === YTStates.BUFFERING
             : initialState === 3;
+          const isInitialCued =
+            YTStates?.CUED !== undefined ? initialState === YTStates.CUED : initialState === 5;
           if (isInitialPlaying) {
             hasEnteredPlayableStateRef.current = true;
             hasPlayedCurrentVideoRef.current = true;
             setIsPlaying(true);
             setIsVideoVisible(true);
             setShowBufferingSpinner(false);
+            onVideoPlaybackStartedRef.current?.(videoId);
           } else if (isInitialBuffering) {
             hasEnteredPlayableStateRef.current = true;
-          } else {
+          } else if (isInitialCued) {
+            // Only kick CUED state; UNSTARTED (-1) already auto-starts from playerVars.autoplay=1
             player.playVideo();
           }
         } else {
           player.loadVideoById({ videoId, startSeconds: 0 });
         }
 
-        // Fast fallback if browser blocks unmuted autoplay before first user gesture
+        // Gentle fallback ONLY if player stays stalled in UNSTARTED/CUED after initial handshake
         autoplayCheckTimerRef.current = window.setTimeout(() => {
-          if (activeVideoIdRef.current !== videoId) return;
+          if (activeVideoIdRef.current !== videoId || hasEnteredPlayableStateRef.current) return;
           try {
             const state = player.getPlayerState();
             const isStarted = YTStates
               ? state === YTStates.PLAYING || state === YTStates.BUFFERING
               : state === 1 || state === 3;
             if (!isStarted) {
-              if (isNative) {
-                player.unMute();
-                player.setVolume(100);
-                player.playVideo();
-                autoplayCheckTimerRef.current = window.setTimeout(() => {
-                  if (activeVideoIdRef.current !== videoId) return;
-                  try {
-                    const retryState = player.getPlayerState();
-                    const startedAfterRetry = YTStates
-                      ? retryState === YTStates.PLAYING || retryState === YTStates.BUFFERING
-                      : retryState === 1 || retryState === 3;
-                    if (!startedAfterRetry && !audioUnlockedRef.current) {
-                      player.mute();
-                      player.playVideo();
-                    }
-                  } catch {
-                    // Ignore transient state errors
-                  }
-                }, 260);
-              } else if (!audioUnlockedRef.current) {
+              if (!isNative && !audioUnlockedRef.current) {
                 player.mute();
                 player.playVideo();
               } else {
@@ -428,64 +436,45 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
           } catch {
             // Ignore transient state errors
           }
-        }, 200);
+        }, 900);
 
-        // Guard against upcoming Premieres/lives that render a countdown screen
-        // (stays UNSTARTED=-1 or CUED=5 with duration 0 and never enters BUFFERING/PLAYING)
-        premiereGuardTimerRef.current = window.setTimeout(() => {
-          premiereGuardTimerRef.current = null;
-          if (
-            activeVideoIdRef.current !== videoId ||
-            hasEnteredPlayableStateRef.current ||
-            hasErrorRef.current
-          ) {
-            return;
-          }
-          try {
-            const state = player.getPlayerState();
-            const liveDur = player.getDuration();
-            if (state === 1 || state === 3 || (Number.isFinite(liveDur) && liveDur > 0)) {
-              hasEnteredPlayableStateRef.current = true;
+        // Conservative guard for genuine upcoming Premieres/streams only (never skip known-duration videos on slow networks)
+        if (fallbackDurationRef.current <= 0) {
+          premiereGuardTimerRef.current = window.setTimeout(() => {
+            premiereGuardTimerRef.current = null;
+            if (
+              activeVideoIdRef.current !== videoId ||
+              hasEnteredPlayableStateRef.current ||
+              hasErrorRef.current
+            ) {
               return;
             }
-            if (state === -1 || state === 5) {
-              player.mute();
-              player.playVideo();
-              premiereGuardTimerRef.current = window.setTimeout(() => {
-                premiereGuardTimerRef.current = null;
-                if (
-                  activeVideoIdRef.current !== videoId ||
-                  hasEnteredPlayableStateRef.current ||
-                  hasErrorRef.current
-                ) {
-                  return;
+            try {
+              const state = player.getPlayerState();
+              const liveDur = player.getDuration();
+              if (state === 1 || state === 3 || (Number.isFinite(liveDur) && liveDur > 0)) {
+                hasEnteredPlayableStateRef.current = true;
+                return;
+              }
+              const online =
+                typeof navigator === 'undefined' || navigator.onLine !== false;
+              if (
+                online &&
+                itemsLengthRef.current > 1 &&
+                (!Number.isFinite(liveDur) || liveDur <= 0) &&
+                (state === -1 || state === 5)
+              ) {
+                if (onUnplayableVideoRef.current) {
+                  onUnplayableVideoRef.current(videoId);
+                } else {
+                  onEndedRef.current();
                 }
-                try {
-                  const finalState = player.getPlayerState();
-                  const finalDur = player.getDuration();
-                  const online =
-                    typeof navigator === 'undefined' || navigator.onLine !== false;
-                  if (
-                    online &&
-                    itemsLengthRef.current > 1 &&
-                    (!Number.isFinite(finalDur) || finalDur <= 0) &&
-                    (finalState === -1 || finalState === 5)
-                  ) {
-                    if (onUnplayableVideoRef.current) {
-                      onUnplayableVideoRef.current(videoId);
-                    } else {
-                      onEndedRef.current();
-                    }
-                  }
-                } catch {
-                  // Ignore transient state reads
-                }
-              }, 1000);
+              }
+            } catch {
+              // Ignore transient state reads
             }
-          } catch {
-            // Ignore transient state errors
-          }
-        }, 2000);
+          }, 8500);
+        }
       } catch {
         // Ignore transient play errors
       }
@@ -503,7 +492,12 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       if (p && activeVideoId && currentVideoIdRef.current === activeVideoId) {
         const st = p.getPlayerState();
         const lid = p.getVideoData?.()?.video_id;
-        alreadyPlayingThisVideo = st === 1 && (!lid || lid === activeVideoId);
+        const matchesActive = lid ? lid === activeVideoId : true;
+        alreadyPlayingThisVideo =
+          (matchesActive && st === 1) || hasPlayedCurrentVideoRef.current;
+        if (alreadyPlayingThisVideo) {
+          onVideoPlaybackStartedRef.current?.(activeVideoId);
+        }
       }
     } catch {
       // Ignore transient state errors
@@ -540,12 +534,21 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       try {
         const state = player.getPlayerState();
         const loadedId = player.getVideoData?.()?.video_id;
-        if (state === 1 && (!loadedId || loadedId === activeVideoId)) {
+        const elapsed = Date.now() - loadStartedAtRef.current;
+        const matchesActive = loadedId
+          ? loadedId === activeVideoId || elapsed >= 350
+          : elapsed >= 120;
+        if (state === 1 && matchesActive) {
+          if (midBufferTimerRef.current) {
+            window.clearTimeout(midBufferTimerRef.current);
+            midBufferTimerRef.current = null;
+          }
           hasEnteredPlayableStateRef.current = true;
           hasPlayedCurrentVideoRef.current = true;
           setIsPlaying(true);
           setIsVideoVisible(true);
           setShowBufferingSpinner(false);
+          onVideoPlaybackStartedRef.current?.(activeVideoId);
         }
       } catch {
         // Ignore transient state errors
@@ -554,9 +557,11 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     return () => window.clearInterval(watchdog);
   }, [playerReady, activeVideoId, hasError, isVideoVisible, showBufferingSpinner]);
 
-  // Pre-decode thumbnails for adjacent next/prev slides so swiping feels instantaneous
+  // Pre-decode thumbnails for adjacent slides only AFTER the current video starts playing so network isn't congested
   useEffect(() => {
-    if (typeof Image === 'undefined' || items.length <= 1) return;
+    if (typeof Image === 'undefined' || items.length <= 1 || !isVideoVisible || showBufferingSpinner) {
+      return;
+    }
     const candidates = [items[activeIndex + 1], items[activeIndex + 2], items[activeIndex - 1]];
     for (const candidate of candidates) {
       if (!candidate?.thumbnailUrl) continue;
@@ -564,7 +569,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       img.referrerPolicy = 'no-referrer';
       img.src = candidate.thumbnailUrl;
     }
-  }, [activeIndex, items]);
+  }, [activeIndex, items, isVideoVisible, showBufferingSpinner]);
 
   // Boot ONE single persistent YouTube IFrame Player once inside an imperative host container
   // so it can move seamlessly into a Document Picture-in-Picture window without reloading.
@@ -607,6 +612,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
             modestbranding: 1,
             playsinline: 1,
             rel: 0,
+            hl: 'pt',
             mute: isNativeCapacitorApp() || audioUnlockedRef.current ? 0 : 1,
             origin: window.location.origin,
           },
@@ -634,6 +640,28 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
             },
             onStateChange: (event) => {
               if (cancelled) return;
+              let loadedVideoId: string | undefined;
+              try {
+                loadedVideoId = event.target.getVideoData?.()?.video_id;
+              } catch {
+                loadedVideoId = undefined;
+              }
+              const isExplicitMismatch = Boolean(
+                loadedVideoId &&
+                activeVideoIdRef.current &&
+                loadedVideoId !== activeVideoIdRef.current
+              );
+              const isWithinSwitchGrace = Date.now() - loadStartedAtRef.current < 260;
+              if (
+                isExplicitMismatch &&
+                (isWithinSwitchGrace ||
+                  event.data === YT.PlayerState.ENDED ||
+                  event.data === YT.PlayerState.PAUSED)
+              ) {
+                // Ignore stale outgoing events right during a video switch, but never drop live PLAYING after switch settles
+                return;
+              }
+
               try {
                 const liveDuration = event.target.getDuration();
                 if (Number.isFinite(liveDuration) && liveDuration > 0) {
@@ -666,9 +694,21 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
                   window.clearTimeout(premiereGuardTimerRef.current);
                   premiereGuardTimerRef.current = null;
                 }
-                setShowBufferingSpinner(true);
+                if (midBufferTimerRef.current) {
+                  window.clearTimeout(midBufferTimerRef.current);
+                  midBufferTimerRef.current = null;
+                }
                 if (!hasPlayedCurrentVideoRef.current) {
+                  setShowBufferingSpinner(true);
                   setIsVideoVisible(false);
+                } else {
+                  // Debounce mid-playback micro-buffers (e.g. YouTube ABR quality ramp) so playback feels seamless
+                  const stallingVideoId = activeVideoIdRef.current;
+                  midBufferTimerRef.current = window.setTimeout(() => {
+                    midBufferTimerRef.current = null;
+                    if (cancelled || activeVideoIdRef.current !== stallingVideoId) return;
+                    setShowBufferingSpinner(true);
+                  }, 360);
                 }
               } else if (event.data === YT.PlayerState.PLAYING) {
                 hasEnteredPlayableStateRef.current = true;
@@ -677,13 +717,23 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
                   window.clearTimeout(premiereGuardTimerRef.current);
                   premiereGuardTimerRef.current = null;
                 }
+                if (midBufferTimerRef.current) {
+                  window.clearTimeout(midBufferTimerRef.current);
+                  midBufferTimerRef.current = null;
+                }
                 setIsPlaying(true);
                 setIsVideoVisible(true);
                 setShowBufferingSpinner(false);
+                const playingId = activeVideoIdRef.current || currentVideoIdRef.current;
+                if (playingId) {
+                  onVideoPlaybackStartedRef.current?.(playingId);
+                }
                 if (audioUnlockedRef.current || isNativeCapacitorApp()) {
                   try {
-                    event.target.unMute();
-                    event.target.setVolume(100);
+                    if (event.target.isMuted?.()) {
+                      event.target.unMute();
+                      event.target.setVolume(100);
+                    }
                   } catch {
                     // Ignore
                   }
@@ -692,11 +742,23 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
                 event.data === YT.PlayerState.PAUSED ||
                 event.data === YT.PlayerState.CUED
               ) {
+                if (midBufferTimerRef.current) {
+                  window.clearTimeout(midBufferTimerRef.current);
+                  midBufferTimerRef.current = null;
+                }
                 setIsPlaying(false);
                 if (event.data === YT.PlayerState.PAUSED) {
                   setShowBufferingSpinner(false);
                 }
               } else if (event.data === YT.PlayerState.ENDED) {
+                if (midBufferTimerRef.current) {
+                  window.clearTimeout(midBufferTimerRef.current);
+                  midBufferTimerRef.current = null;
+                }
+                // Guard against leaked ENDED events right during a video switch
+                if (Date.now() - loadStartedAtRef.current < 1000) {
+                  return;
+                }
                 setShowBufferingSpinner(false);
                 if (effectiveDurationRef.current > 0) {
                   setCurrentTime(effectiveDurationRef.current);
@@ -711,8 +773,25 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
                 }
               }
             },
-            onError: () => {
+            onError: (event) => {
               if (!cancelled) {
+                let loadedVideoId: string | undefined;
+                try {
+                  loadedVideoId = event.target.getVideoData?.()?.video_id;
+                } catch {
+                  loadedVideoId = undefined;
+                }
+                if (
+                  loadedVideoId &&
+                  activeVideoIdRef.current &&
+                  loadedVideoId !== activeVideoIdRef.current
+                ) {
+                  return;
+                }
+                if (midBufferTimerRef.current) {
+                  window.clearTimeout(midBufferTimerRef.current);
+                  midBufferTimerRef.current = null;
+                }
                 setIsVideoVisible(false);
                 setShowBufferingSpinner(false);
                 setHasError(true);
@@ -735,7 +814,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
                     } else {
                       onEndedRef.current();
                     }
-                  }, 750);
+                  }, 1100);
                 }
               }
             },
@@ -761,6 +840,10 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       if (errorSkipTimerRef.current) {
         window.clearTimeout(errorSkipTimerRef.current);
         errorSkipTimerRef.current = null;
+      }
+      if (midBufferTimerRef.current) {
+        window.clearTimeout(midBufferTimerRef.current);
+        midBufferTimerRef.current = null;
       }
       if (pipWindowRef.current) {
         try {
@@ -1895,8 +1978,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
           const isSaved = savedSet.has(short.id);
           const viewsLabel = formatViews(short.viewCount);
           const hidePosterForVideo =
-            isCurrent && isVideoVisible && !showBufferingSpinner && !hasError && !isScrollingMotion;
-          const isMidPlaybackBuffer = isCurrent && isVideoVisible && showBufferingSpinner;
+            isCurrent && isVideoVisible && !hasError && !isScrollingMotion;
 
           if (!isNearActive) {
             return (
@@ -1915,10 +1997,10 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
               data-short-id={short.id}
               className="relative w-full h-full shrink-0 flex items-center justify-center overflow-hidden"
             >
-              {/* Full-Frame Thumbnail Poster (also covers YouTube's built-in circular spinner during mid-playback stalls) */}
+              {/* Full-Frame Thumbnail Poster (detached cleanly when live video plays) */}
               <div
                 className={`absolute inset-0 bg-black transition-opacity duration-75 ${
-                  hidePosterForVideo ? 'opacity-0 pointer-events-none' : 'opacity-100'
+                  hidePosterForVideo ? 'opacity-0 pointer-events-none invisible' : 'opacity-100'
                 }`}
               >
                 <img
@@ -1927,9 +2009,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
                   referrerPolicy="no-referrer"
                   decoding="async"
                   fetchPriority={isCurrent ? 'high' : 'auto'}
-                  className={`w-full h-full transition-opacity duration-150 ${
-                    isMidPlaybackBuffer ? 'opacity-60' : 'opacity-100'
-                  } ${
+                  className={`w-full h-full ${
                     isHorizontalMode &&
                     (short.category === 'escola_sabatina' || short.category === 'testemunhos')
                       ? 'object-contain'

@@ -3290,6 +3290,10 @@ export function isWatchHtmlUpcomingPremiere(html: string): boolean {
   if (!html) return false;
   return (
     /"isUpcoming"\s*:\s*true/i.test(html) ||
+    /"playableInEmbed"\s*:\s*false/i.test(html) ||
+    /"playabilityStatus"\s*:\s*\{\s*"status"\s*:\s*"(?:LIVE_STREAM_OFFLINE|UNPLAYABLE|ERROR|LOGIN_REQUIRED)"/i.test(
+      html
+    ) ||
     /"status"\s*:\s*"LIVE_STREAM_OFFLINE"/i.test(html) ||
     /"liveBroadcastContent"\s*:\s*"(?:upcoming|live)"/i.test(html) ||
     /"lengthSeconds"\s*:\s*"0"/i.test(html) ||

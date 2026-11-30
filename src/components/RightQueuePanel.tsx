@@ -18,6 +18,7 @@ interface RightQueuePanelProps {
   onPrev: () => void;
   onNext: () => void;
   onSelectIndex: (index: number) => void;
+  onPrefetchVideo?: (short: ChristianShort) => void;
   onShare: (short: ChristianShort) => void;
   onRefresh: () => void;
 }
@@ -31,6 +32,7 @@ export const RightQueuePanel: React.FC<RightQueuePanelProps> = React.memo(({
   onPrev,
   onNext,
   onSelectIndex,
+  onPrefetchVideo,
   onShare,
   onRefresh,
 }) => {
@@ -171,6 +173,9 @@ export const RightQueuePanel: React.FC<RightQueuePanelProps> = React.memo(({
               <button
                 key={item.id}
                 type="button"
+                onMouseEnter={() => onPrefetchVideo?.(item)}
+                onFocus={() => onPrefetchVideo?.(item)}
+                onTouchStart={() => onPrefetchVideo?.(item)}
                 onClick={() => onSelectIndex(idx)}
                 className="w-full py-2.5 first:pt-0 last:pb-0 flex items-center gap-3 text-left group cursor-pointer"
               >

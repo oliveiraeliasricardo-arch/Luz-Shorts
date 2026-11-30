@@ -2,6 +2,8 @@ import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import type { ChristianShort, ContentCategory, ShortsApiResponse } from '../types/shorts';
 import {
   buildDiverseFeed,
+  buildShortRecord,
+  classifyShort,
   extractCuratedItemsFromYoutubeSearchHtml,
   extractLengthSecondsFromWatchHtml,
   fetchCuratedRssWithAdapter,
@@ -12,6 +14,7 @@ import {
   isIncompletePregacaoEntry,
   isUpcomingOrPremiereEntry,
   isWatchHtmlUpcomingPremiere,
+  normalizeContentCategory,
 } from '../shared/curatorCore';
 
 export function isNativeCapacitorApp(): boolean {
@@ -358,4 +361,103 @@ export async function fetchShortsOnNativeDevice(
     true,
     String(pageIndex + 1)
   );
+}
+
+export async function lookupSingleShortNative(
+  videoId: string,
+  fallbackMeta?: { title?: string; channelTitle?: string; category?: string }
+): Promise<ChristianShort | null> {
+  if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return null;
+
+  const hintedCat = normalizeContentCategory(fallbackMeta?.category);
+  try {
+    const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(
+      `https://www.youtube.com/watch?v=${videoId}`
+    )}&format=json`;
+    const watchUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`;
+
+    const [oembedRaw, watchHtml] = await Promise.all([
+      nativeFetchText(oembedUrl, 4000),
+      nativeFetchText(watchUrl, 4000),
+    ]);
+
+    let title = fallbackMeta?.title || '';
+    let author = fallbackMeta?.channelTitle || '';
+    let thumbUrl: string | undefined;
+
+    if (oembedRaw) {
+      try {
+        const parsed = JSON.parse(oembedRaw) as {
+          title?: string;
+          author_name?: string;
+          thumbnail_url?: string;
+        };
+        if (parsed.title) title = parsed.title;
+        if (parsed.author_name) author = parsed.author_name;
+        if (parsed.thumbnail_url) thumbUrl = parsed.thumbnail_url;
+      } catch {
+        // Ignore oEmbed parse error
+      }
+    }
+
+    const durationSeconds = watchHtml ? extractLengthSecondsFromWatchHtml(watchHtml) : null;
+    const channelIdMatch = watchHtml?.match(/"channelId"\s*:\s*"(UC[a-zA-Z0-9_-]{22})"/);
+    const channelId = channelIdMatch?.[1] || '';
+
+    if (title) {
+      const isShortFormat =
+        hintedCat === 'shorts' ||
+        (durationSeconds != null && durationSeconds > 0 && durationSeconds <= 185);
+      const classified = classifyShort(channelId, author, title, '', hintedCat, {
+        isShortFormat,
+        durationSeconds,
+      });
+      const resolvedCat: ContentCategory = classified?.category ?? hintedCat ?? 'pregacoes';
+      const resolvedDoctrine =
+        classified?.doctrineScope ??
+        (resolvedCat === 'pregacoes' ||
+        resolvedCat === 'shorts' ||
+        resolvedCat === 'escola_sabatina' ||
+        resolvedCat === 'feliz7play'
+          ? 'adventista'
+          : 'cristao_geral');
+
+      return buildShortRecord({
+        id: videoId,
+        title,
+        description: '',
+        channelId,
+        channelTitle: author || 'GraçaPlay',
+        publishedAt: new Date().toISOString(),
+        thumbnailUrl: thumbUrl,
+        category: resolvedCat,
+        doctrineScope: resolvedDoctrine,
+        durationSeconds,
+      });
+    }
+  } catch {
+    // Fall back to direct notification metadata below
+  }
+
+  if (fallbackMeta?.title) {
+    const resolvedCat: ContentCategory = hintedCat ?? 'pregacoes';
+    return buildShortRecord({
+      id: videoId,
+      title: fallbackMeta.title,
+      description: '',
+      channelId: '',
+      channelTitle: fallbackMeta.channelTitle || 'GraçaPlay',
+      publishedAt: new Date().toISOString(),
+      category: resolvedCat,
+      doctrineScope:
+        resolvedCat === 'pregacoes' ||
+        resolvedCat === 'shorts' ||
+        resolvedCat === 'escola_sabatina' ||
+        resolvedCat === 'feliz7play'
+          ? 'adventista'
+          : 'cristao_geral',
+    });
+  }
+
+  return null;
 }

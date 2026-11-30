@@ -14,6 +14,7 @@ interface SearchResultsViewProps {
   hasMore: boolean;
   onSelectCategory: (cat: ShortCategory) => void;
   onSelectVideo: (index: number) => void;
+  onPrefetchVideo?: (short: ChristianShort) => void;
   onLoadMore: () => void;
   onExitSearch: () => void;
 }
@@ -50,6 +51,7 @@ export const SearchResultsView: React.FC<SearchResultsViewProps> = React.memo(({
   hasMore,
   onSelectCategory,
   onSelectVideo,
+  onPrefetchVideo,
   onLoadMore,
   onExitSearch,
 }) => {
@@ -163,6 +165,9 @@ export const SearchResultsView: React.FC<SearchResultsViewProps> = React.memo(({
                   <button
                     key={item.id}
                     type="button"
+                    onMouseEnter={() => onPrefetchVideo?.(item)}
+                    onFocus={() => onPrefetchVideo?.(item)}
+                    onTouchStart={() => onPrefetchVideo?.(item)}
                     onClick={() => onSelectVideo(index)}
                     className="w-full group flex items-start gap-3 sm:gap-4 p-2 sm:p-2.5 rounded-xl bg-zinc-950/70 hover:bg-zinc-900/90 border border-zinc-900 hover:border-zinc-700/80 text-left transition-colors cursor-pointer"
                   >

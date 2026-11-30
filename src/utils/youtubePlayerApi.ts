@@ -12,7 +12,8 @@ export interface YTPlayer {
   getCurrentTime: () => number;
   getDuration: () => number;
   getPlayerState: () => number;
-  getVideoData?: () => { video_id?: string };
+  getVideoData?: () => { video_id?: string; title?: string; author?: string; video_quality?: string };
+  getIframe?: () => HTMLIFrameElement;
   destroy: () => void;
 }
 

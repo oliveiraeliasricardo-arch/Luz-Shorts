@@ -465,6 +465,9 @@ public class VideoCheckReceiver extends BroadcastReceiver {
         postNotification(
           context,
           "",
+          "",
+          "",
+          "",
           "GraçaPlay · Notificações ativas",
           "Você receberá avisos aqui sempre que entrarem novos vídeos cristãos."
         );
@@ -517,7 +520,15 @@ public class VideoCheckReceiver extends BroadcastReceiver {
     String notifBody = freshPick.channelTitle != null && !freshPick.channelTitle.isEmpty()
       ? freshPick.title + " — " + freshPick.channelTitle
       : freshPick.title;
-    postNotification(context, freshPick.id, notifTitle, notifBody);
+    postNotification(
+      context,
+      freshPick.id,
+      freshPick.title,
+      freshPick.channelTitle,
+      freshPick.category,
+      notifTitle,
+      notifBody
+    );
   }
 
   private static String categoryLabel(String category) {
@@ -530,7 +541,15 @@ public class VideoCheckReceiver extends BroadcastReceiver {
     return "Cristão";
   }
 
-  private static void postNotification(Context context, String videoId, String title, String body) {
+  private static void postNotification(
+    Context context,
+    String videoId,
+    String videoTitle,
+    String channelTitle,
+    String category,
+    String title,
+    String body
+  ) {
     ensureChannel(context);
     NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
     if (nm == null) return;
@@ -538,7 +557,11 @@ public class VideoCheckReceiver extends BroadcastReceiver {
     Intent openIntent = new Intent(context, MainActivity.class);
     openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
     if (videoId != null && !videoId.isEmpty()) {
+      openIntent.setAction("com.gracaplay.OPEN_VIDEO." + videoId);
       openIntent.putExtra("gracaplay_video_id", videoId);
+      if (videoTitle != null) openIntent.putExtra("gracaplay_video_title", videoTitle);
+      if (channelTitle != null) openIntent.putExtra("gracaplay_video_channel", channelTitle);
+      if (category != null) openIntent.putExtra("gracaplay_video_category", category);
     }
     int notifId = (videoId != null && !videoId.isEmpty())
       ? (videoId.hashCode() & 0x7fffffff)
@@ -887,6 +910,7 @@ public class MainActivity extends BridgeActivity {
   private volatile int pipAspectWidth = 9;
   private volatile int pipAspectHeight = 16;
   private volatile String pendingNotificationVideoId = "";
+  private volatile String pendingNotificationPayloadJson = "";
   private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
   @Override
@@ -928,14 +952,32 @@ public class MainActivity extends BridgeActivity {
     if (intent == null) return;
     String vid = intent.getStringExtra("gracaplay_video_id");
     if (vid != null && vid.length() == 11) {
+      String videoTitle = intent.getStringExtra("gracaplay_video_title");
+      String channelTitle = intent.getStringExtra("gracaplay_video_channel");
+      String category = intent.getStringExtra("gracaplay_video_category");
       pendingNotificationVideoId = vid;
+      try {
+        org.json.JSONObject payload = new org.json.JSONObject();
+        payload.put("videoId", vid);
+        if (videoTitle != null) payload.put("title", videoTitle);
+        if (channelTitle != null) payload.put("channelTitle", channelTitle);
+        if (category != null) payload.put("category", category);
+        pendingNotificationPayloadJson = payload.toString();
+      } catch (Throwable ignored) {
+        pendingNotificationPayloadJson = "";
+      }
       intent.removeExtra("gracaplay_video_id");
+      intent.removeExtra("gracaplay_video_title");
+      intent.removeExtra("gracaplay_video_channel");
+      intent.removeExtra("gracaplay_video_category");
       if (getBridge() != null && getBridge().getWebView() != null) {
         WebView webView = getBridge().getWebView();
-        final String safeId = vid.replaceAll("[^a-zA-Z0-9_-]", "");
+        final String safeDetail = (pendingNotificationPayloadJson != null && !pendingNotificationPayloadJson.isEmpty())
+          ? pendingNotificationPayloadJson
+          : ("{\\"videoId\\":\\"" + vid.replaceAll("[^a-zA-Z0-9_-]", "") + "\\"}");
         webView.post(() ->
           webView.evaluateJavascript(
-            "try{window.dispatchEvent(new CustomEvent('gracaplay-open-video',{detail:{videoId:'" + safeId + "'}}));}catch(e){}",
+            "try{window.dispatchEvent(new CustomEvent('gracaplay-open-video',{detail:" + safeDetail + "}));}catch(e){}",
             null
           )
         );
@@ -1290,6 +1332,22 @@ public class MainActivity extends BridgeActivity {
       String vid = pendingNotificationVideoId;
       pendingNotificationVideoId = "";
       return vid != null ? vid : "";
+    }
+
+    @JavascriptInterface
+    public String consumePendingVideoPayload() {
+      String json = pendingNotificationPayloadJson;
+      pendingNotificationPayloadJson = "";
+      if (json != null && !json.isEmpty()) {
+        pendingNotificationVideoId = "";
+        return json;
+      }
+      String vid = pendingNotificationVideoId;
+      pendingNotificationVideoId = "";
+      if (vid != null && vid.length() == 11) {
+        return "{\\"videoId\\":\\"" + vid.replaceAll("[^a-zA-Z0-9_-]", "") + "\\"}";
+      }
+      return "";
     }
   }
 }

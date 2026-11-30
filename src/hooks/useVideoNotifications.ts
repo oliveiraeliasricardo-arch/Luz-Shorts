@@ -192,7 +192,13 @@ function resolveRemoteApiBase(rawBase: string): string {
 async function displayLocalOrSwNotification(
   title: string,
   body: string,
-  options?: { videoId?: string; image?: string }
+  options?: {
+    videoId?: string;
+    videoTitle?: string;
+    channelTitle?: string;
+    category?: string;
+    image?: string;
+  }
 ): Promise<boolean> {
   try {
     const reg = await waitForServiceWorkerReady(4000);
@@ -206,6 +212,9 @@ async function displayLocalOrSwNotification(
       data: options?.videoId
         ? {
             videoId: options.videoId,
+            videoTitle: options.videoTitle,
+            channelTitle: options.channelTitle,
+            category: options.category,
             url: `/?v=${encodeURIComponent(options.videoId)}`,
           }
         : undefined,
@@ -342,6 +351,7 @@ export function useVideoNotifications(apiBaseUrl = '') {
             id: string;
             title: string;
             channelTitle?: string;
+            category?: string;
             thumbnailUrl?: string;
           }>;
         };
@@ -360,7 +370,13 @@ export function useVideoNotifications(apiBaseUrl = '') {
             latest.channelTitle
               ? `${latest.title} — ${latest.channelTitle}`
               : latest.title,
-            { videoId: latest.id, image: latest.thumbnailUrl }
+            {
+              videoId: latest.id,
+              videoTitle: latest.title,
+              channelTitle: latest.channelTitle,
+              category: latest.category,
+              image: latest.thumbnailUrl,
+            }
           );
           return latest;
         }
@@ -380,7 +396,13 @@ export function useVideoNotifications(apiBaseUrl = '') {
           fresh.channelTitle
             ? `${fresh.title} — ${fresh.channelTitle}`
             : fresh.title,
-          { videoId: fresh.id, image: fresh.thumbnailUrl }
+          {
+            videoId: fresh.id,
+            videoTitle: fresh.title,
+            channelTitle: fresh.channelTitle,
+            category: fresh.category,
+            image: fresh.thumbnailUrl,
+          }
         );
         return fresh;
       } catch {

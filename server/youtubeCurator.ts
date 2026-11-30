@@ -4352,7 +4352,7 @@ export async function lookupSingleShort(videoId: string): Promise<ChristianShort
   }
 
   const apiKey = process.env.YOUTUBE_API_KEY?.trim() || '';
-  if (apiKey) {
+  if (isYoutubeApiUsable(apiKey)) {
     try {
       const params = new URLSearchParams({
         key: apiKey,
@@ -4367,72 +4367,74 @@ export async function lookupSingleShort(videoId: string): Promise<ChristianShort
         const data = (await res.json()) as {
           items?: Array<{
             id: string;
-          snippet?: {
-            title?: string;
-            description?: string;
-            channelId?: string;
-            channelTitle?: string;
-            publishedAt?: string;
-            liveBroadcastContent?: string;
-            thumbnails?: { high?: { url?: string } };
-          };
-          contentDetails?: { duration?: string };
-          statistics?: { viewCount?: string };
-          status?: {
-            embeddable?: boolean;
-            privacyStatus?: string;
-            publishAt?: string;
-            uploadStatus?: string;
-          };
-          liveStreamingDetails?: {
-            scheduledStartTime?: string;
-            actualStartTime?: string;
-            actualEndTime?: string;
-          };
-        }>;
-      };
-      const v = data.items?.[0];
-      if (!v || !v.snippet) return null;
-      const check = isYouTubeVideoPlayable(v);
-      if (!check.playable) return null;
-      const pubAt = v.snippet.publishedAt || new Date().toISOString();
-      if (isUpcomingOrPremiereEntry(v.snippet.title || '', v.snippet.description || '', pubAt)) {
-        return null;
-      }
-
-      const classified = classifyShort(
-        v.snippet.channelId || '',
-        v.snippet.channelTitle || '',
-        v.snippet.title || '',
-        v.snippet.description || '',
-        undefined,
-        {
-          publishedAt: pubAt,
-          isShortFormat:
-            check.durationSeconds != null &&
-            check.durationSeconds > 0 &&
-            check.durationSeconds <= 185,
-          durationSeconds: check.durationSeconds,
+            snippet?: {
+              title?: string;
+              description?: string;
+              channelId?: string;
+              channelTitle?: string;
+              publishedAt?: string;
+              liveBroadcastContent?: string;
+              thumbnails?: { high?: { url?: string } };
+            };
+            contentDetails?: { duration?: string };
+            statistics?: { viewCount?: string };
+            status?: {
+              embeddable?: boolean;
+              privacyStatus?: string;
+              publishAt?: string;
+              uploadStatus?: string;
+            };
+            liveStreamingDetails?: {
+              scheduledStartTime?: string;
+              actualStartTime?: string;
+              actualEndTime?: string;
+            };
+          }>;
+        };
+        const v = data.items?.[0];
+        if (!v || !v.snippet) return null;
+        const check = isYouTubeVideoPlayable(v);
+        if (!check.playable) return null;
+        const pubAt = v.snippet.publishedAt || new Date().toISOString();
+        if (isUpcomingOrPremiereEntry(v.snippet.title || '', v.snippet.description || '', pubAt)) {
+          return null;
         }
-      );
-      if (!classified) return null;
-      return buildShortRecord({
-        id: v.id,
-        title: v.snippet.title || 'Vídeo Cristão',
-        description: v.snippet.description || '',
-        channelId: v.snippet.channelId || '',
-        channelTitle: v.snippet.channelTitle || '',
-        publishedAt: pubAt,
-        thumbnailUrl: v.snippet.thumbnails?.high?.url,
-        category: classified.category,
-        doctrineScope: classified.doctrineScope,
-        durationSeconds: check.durationSeconds,
-        viewCount: v.statistics?.viewCount ? Number(v.statistics.viewCount) : null,
-      });
-    }
-    return null;
+
+        const classified = classifyShort(
+          v.snippet.channelId || '',
+          v.snippet.channelTitle || '',
+          v.snippet.title || '',
+          v.snippet.description || '',
+          undefined,
+          {
+            publishedAt: pubAt,
+            isShortFormat:
+              check.durationSeconds != null &&
+              check.durationSeconds > 0 &&
+              check.durationSeconds <= 185,
+            durationSeconds: check.durationSeconds,
+          }
+        );
+        if (!classified) return null;
+        return buildShortRecord({
+          id: v.id,
+          title: v.snippet.title || 'Vídeo Cristão',
+          description: v.snippet.description || '',
+          channelId: v.snippet.channelId || '',
+          channelTitle: v.snippet.channelTitle || '',
+          publishedAt: pubAt,
+          thumbnailUrl: v.snippet.thumbnails?.high?.url,
+          category: classified.category,
+          doctrineScope: classified.doctrineScope,
+          durationSeconds: check.durationSeconds,
+          viewCount: v.statistics?.viewCount ? Number(v.statistics.viewCount) : null,
+        });
+      } else {
+        const errBody = await res.text().catch(() => '');
+        markYoutubeApiHttpError(res.status, errBody);
+      }
     } catch {
-      return null;
+      // Fall through cleanly to oEmbed + watch HTML metadata lookup
     }
   }
 
@@ -4440,30 +4442,69 @@ export async function lookupSingleShort(videoId: string): Promise<ChristianShort
     const oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(
       `https://www.youtube.com/watch?v=${videoId}`
     )}&format=json`;
-    const res = await fetch(oembedUrl, { signal: AbortSignal.timeout(7000) });
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
-      title?: string;
-      author_name?: string;
-      thumbnail_url?: string;
-    };
-    const title = data.title || '';
-    const author = data.author_name || '';
+    const watchUrl = `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`;
+
+    const [oembedRes, watchRes] = await Promise.allSettled([
+      fetch(oembedUrl, { signal: AbortSignal.timeout(5500) }),
+      fetch(watchUrl, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; GracaPlay/1.0)',
+          'Accept-Language': 'pt-BR,pt;q=0.9,en;q=0.8',
+        },
+        signal: AbortSignal.timeout(5500),
+      }),
+    ]);
+
+    const oembedData =
+      oembedRes.status === 'fulfilled' && oembedRes.value.ok
+        ? ((await oembedRes.value.json()) as {
+            title?: string;
+            author_name?: string;
+            thumbnail_url?: string;
+          })
+        : null;
+
+    const watchHtml =
+      watchRes.status === 'fulfilled' && watchRes.value.ok
+        ? await watchRes.value.text()
+        : '';
+
+    if (watchHtml && isWatchHtmlUpcomingPremiere(watchHtml)) {
+      return null;
+    }
+
+    const durationSeconds = watchHtml ? extractLengthSecondsFromWatchHtml(watchHtml) : null;
+    const channelIdMatch = watchHtml.match(/"channelId"\s*:\s*"(UC[a-zA-Z0-9_-]{22})"/);
+    const channelId = channelIdMatch?.[1] || '';
+    const titleMatch = watchHtml.match(/<meta\s+property="og:title"\s+content="([^"]+)"/i);
+    const authorMatch = watchHtml.match(/"ownerChannelName"\s*:\s*"([^"]+)"/);
+
+    const title = oembedData?.title || decodeXmlEntities(titleMatch?.[1] || '') || '';
+    const author = oembedData?.author_name || decodeXmlEntities(authorMatch?.[1] || '') || '';
+    if (!title) return null;
     if (isUpcomingOrPremiereEntry(title, '', '')) return null;
-    if (await isWatchPageUpcomingPremiere(videoId)) return null;
-    const classified = classifyShort('', author, title, '');
+
+    const isShortFormat =
+      (durationSeconds != null && durationSeconds > 0 && durationSeconds <= 185) ||
+      /youtube\.com\/shorts\//i.test(watchHtml);
+
+    const classified = classifyShort(channelId, author, title, '', undefined, {
+      isShortFormat,
+      durationSeconds,
+    });
     if (!classified) return null;
 
     return buildShortRecord({
       id: videoId,
       title,
       description: '',
-      channelId: '',
+      channelId,
       channelTitle: author,
       publishedAt: new Date().toISOString(),
-      thumbnailUrl: data.thumbnail_url,
+      thumbnailUrl: oembedData?.thumbnail_url,
       category: classified.category,
       doctrineScope: classified.doctrineScope,
+      durationSeconds,
     });
   } catch {
     return null;

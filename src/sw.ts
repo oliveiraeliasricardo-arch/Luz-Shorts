@@ -14,7 +14,15 @@ interface SwPushEvent extends Event {
 }
 
 interface SwNotificationClickEvent extends Event {
-  notification: Notification & { data?: { videoId?: string; url?: string } };
+  notification: Notification & {
+    data?: {
+      videoId?: string;
+      videoTitle?: string;
+      channelTitle?: string;
+      category?: string;
+      url?: string;
+    };
+  };
   action: string;
   waitUntil: (promise: Promise<unknown>) => void;
 }
@@ -178,6 +186,8 @@ sw.addEventListener('push', (rawEvent) => {
       tag?: string;
       renotify?: boolean;
       videoId?: string;
+      videoTitle?: string;
+      channelTitle?: string;
       category?: string;
       url?: string;
     } = {};
@@ -213,6 +223,8 @@ sw.addEventListener('push', (rawEvent) => {
       renotify: data.renotify ?? true,
       data: {
         videoId: data.videoId,
+        videoTitle: data.videoTitle,
+        channelTitle: data.channelTitle,
         category: data.category,
         url: targetUrl,
       },
@@ -242,9 +254,10 @@ sw.addEventListener('notificationclick', (rawEvent) => {
   const event = rawEvent as SwNotificationClickEvent;
   event.notification.close();
 
-  const videoId = event.notification.data?.videoId;
+  const notifData = event.notification.data;
+  const videoId = notifData?.videoId;
   const rawTargetUrl =
-    event.notification.data?.url ||
+    notifData?.url ||
     (videoId ? `/?v=${encodeURIComponent(videoId)}` : '/');
   const fullTargetUrl = new URL(rawTargetUrl, sw.location.origin).href;
 
@@ -259,7 +272,13 @@ sw.addEventListener('notificationclick', (rawEvent) => {
         if (client.url.startsWith(sw.location.origin)) {
           await client.focus();
           if (videoId) {
-            client.postMessage({ type: 'GRACAPLAY_OPEN_VIDEO', videoId });
+            client.postMessage({
+              type: 'GRACAPLAY_OPEN_VIDEO',
+              videoId,
+              title: notifData?.videoTitle,
+              channelTitle: notifData?.channelTitle,
+              category: notifData?.category,
+            });
           } else if (client.navigate) {
             await client.navigate(fullTargetUrl);
           }
@@ -317,6 +336,8 @@ sw.addEventListener('periodicsync', (rawEvent) => {
         renotify: true,
         data: {
           videoId: fresh.id,
+          videoTitle: fresh.title,
+          channelTitle: fresh.channelTitle,
           category: fresh.category,
           url: `/?v=${encodeURIComponent(fresh.id)}`,
         },
