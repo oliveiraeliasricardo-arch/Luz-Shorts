@@ -25,6 +25,7 @@ import {
   isUpcomingOrPremiereEntry,
   isWatchHtmlUpcomingPremiere,
   normalizeContentCategory,
+  parseChannelRssXml,
   parseIso8601DurationSeconds,
 } from '../src/shared/curatorCore.ts';
 
@@ -372,10 +373,11 @@ function getDiscoveryQueriesForCategory(category: ContentCategory): string[] {
 
   return [
     `pr dudu batista ${wd} ${dd}/${mm}/${yyyy}`,
-    `pr diego trindade licao jovem ${wd} ${dd}/${mm}`,
+    `pr diego trindade licao jovem ${wd}`,
     `pr samuel camilo ${wd} ${dd} de ${mes}`,
+    `pr arilton oliveira ${wd} ${dd}/${mm}`,
+    `escola sabatina ${wd} ${dd}/${mm}`,
     `pr stina licoes da biblia ${wd} ${dd}`,
-    `pr arilton licao ${wd} ${dd}/${mm}`,
     `pr lucio bergamo licao ${wd}`,
     `safeliz pr helio carnassale ${wd} ${dd}.${mm}`,
     `pr paulo dresch escola sabatina ${wd} ${dd}/${mm}`,
@@ -932,6 +934,40 @@ async function fetchFromCuratedRss(pageIndex = 0, timeoutMs = 4200): Promise<Chr
     maxChecks: 90,
   });
   return [...verifiedRecent, ...olderOther];
+}
+
+async function fetchSabbathSchoolRssFeeds(timeoutMs = 2400): Promise<ChristianShort[]> {
+  const sabbathChannels = ALL_CURATED_CHANNELS.filter(
+    (spec) =>
+      spec.defaultCategory === 'escola_sabatina' ||
+      spec.allowInCategories.includes('escola_sabatina')
+  );
+  const results = await Promise.allSettled(
+    sabbathChannels.map(async (spec) => {
+      const res = await fetch(
+        `https://www.youtube.com/feeds/videos.xml?channel_id=${encodeURIComponent(spec.id)}`,
+        {
+          headers: { 'User-Agent': 'Mozilla/5.0 (compatible; GracaPlay/1.0)' },
+          signal: AbortSignal.timeout(timeoutMs),
+        }
+      );
+      if (!res.ok) return [] as ChristianShort[];
+      const xml = await res.text();
+      if (!xml || !xml.includes('<entry>')) return [] as ChristianShort[];
+      return parseChannelRssXml(xml, spec, false, true).filter(
+        (item) => item.category === 'escola_sabatina' && isCurrentDayEligibleItem(item)
+      );
+    })
+  );
+  const merged = new Map<string, ChristianShort>();
+  for (const r of results) {
+    if (r.status !== 'fulfilled') continue;
+    for (const item of r.value) {
+      if (!merged.has(item.id)) merged.set(item.id, item);
+    }
+  }
+  if (merged.size === 0) return [];
+  return filterOutUpcomingUnverifiedItems([...merged.values()], { maxChecks: 24 });
 }
 
 function isYouTubeVideoPlayable(v: {
@@ -2759,16 +2795,19 @@ async function buildBaseCatalog(
         existingCatalogIds
       );
       const rssPromise = fetchFromCuratedRss(0, 2200);
+      const sabbathRssPromise = fetchSabbathSchoolRssFeeds(2200);
       const [
         { items: apiItems, evaluatedIds, playlistTokens },
         fastRssItems,
         fastDiscoveryExtras,
         fastRecentApi,
+        fastSabbathRss,
       ] = await Promise.all([
         fetchFromYoutubeApi(apiKey, forceRefresh || cachedCatalog !== null),
         raceWithTimeout(rssPromise, 1200, [] as ChristianShort[]),
         raceWithTimeout(discoveryPromise, 1200, [] as ChristianShort[]),
         raceWithTimeout(recentApiPromise, 1300, [] as ChristianShort[]),
+        raceWithTimeout(sabbathRssPromise, 1800, [] as ChristianShort[]),
       ]);
 
       const buildRssExtraMap = (items: ChristianShort[]) => {
@@ -2796,7 +2835,10 @@ async function buildBaseCatalog(
           : [];
 
       const merged = new Map<string, ChristianShort>();
-      for (const item of fastRecentApi) merged.set(item.id, item);
+      for (const item of fastSabbathRss) merged.set(item.id, item);
+      for (const item of fastRecentApi) {
+        if (!merged.has(item.id)) merged.set(item.id, item);
+      }
       for (const item of fastDiscoveryExtras) {
         if (!merged.has(item.id)) merged.set(item.id, item);
       }
@@ -2852,12 +2894,16 @@ async function buildBaseCatalog(
         '',
         new Set((cachedCatalog?.items ?? []).map((i) => i.id))
       );
-      const [rssFallback, fastDiscoveryExtras] = await Promise.all([
+      const [rssFallback, fastDiscoveryExtras, fastSabbathRss] = await Promise.all([
         fetchFromCuratedRss(0, 2200),
         raceWithTimeout(discoveryPromise, 1400, [] as ChristianShort[]),
+        raceWithTimeout(fetchSabbathSchoolRssFeeds(2200), 2000, [] as ChristianShort[]),
       ]);
       const merged = new Map<string, ChristianShort>();
-      for (const item of fastDiscoveryExtras) merged.set(item.id, item);
+      for (const item of fastSabbathRss) merged.set(item.id, item);
+      for (const item of fastDiscoveryExtras) {
+        if (!merged.has(item.id)) merged.set(item.id, item);
+      }
       for (const item of rssFallback) {
         if (!merged.has(item.id)) merged.set(item.id, item);
       }
@@ -2878,13 +2924,17 @@ async function buildBaseCatalog(
   } else {
     const rssPromise = fetchFromCuratedRss(0, 2200);
     const discoveryPromise = fetchInitialDiscoveryExtras('', new Set());
-    const [rssPage0, fastDiscoveryExtras] = await Promise.all([
+    const [rssPage0, fastDiscoveryExtras, fastSabbathRss] = await Promise.all([
       rssPromise,
       raceWithTimeout(discoveryPromise, 1400, [] as ChristianShort[]),
+      raceWithTimeout(fetchSabbathSchoolRssFeeds(2200), 2000, [] as ChristianShort[]),
     ]);
 
     const merged = new Map<string, ChristianShort>();
-    for (const item of fastDiscoveryExtras) merged.set(item.id, item);
+    for (const item of fastSabbathRss) merged.set(item.id, item);
+    for (const item of fastDiscoveryExtras) {
+      if (!merged.has(item.id)) merged.set(item.id, item);
+    }
     for (const item of rssPage0) {
       if (!merged.has(item.id)) merged.set(item.id, item);
     }
@@ -3416,7 +3466,14 @@ export async function getCuratedChristianShorts(options: {
           const freshRssPromise = shouldCheckFreshRssNow
             ? fetchFromCuratedRss(0, 2600).catch(() => [] as ChristianShort[])
             : Promise.resolve([] as ChristianShort[]);
-          const [playlistRes, discoveryRes, sparseApiRes, freshRssRes] = await Promise.all([
+          const needSabbathRss =
+            validReqCat === 'escola_sabatina' ||
+            reopenDiscoveryCats.has('escola_sabatina') ||
+            unseenCountByCat.escola_sabatina < 6;
+          const sabbathRssPromise = needSabbathRss
+            ? fetchSabbathSchoolRssFeeds(2200).catch(() => [] as ChristianShort[])
+            : Promise.resolve([] as ChristianShort[]);
+          const [playlistRes, discoveryRes, sparseApiRes, freshRssRes, sabbathRssRes] = await Promise.all([
             reopenPlaylistPromises.length > 0
               ? Promise.allSettled(reopenPlaylistPromises)
               : Promise.resolve([]),
@@ -3441,6 +3498,7 @@ export async function getCuratedChristianShorts(options: {
                 )
               : Promise.resolve([]),
             freshRssPromise,
+            sabbathRssPromise,
           ]);
 
           const extraCandidates = new Map<string, CandidateVideo>();
@@ -3450,6 +3508,12 @@ export async function getCuratedChristianShorts(options: {
               if (!poolIdSet.has(c.id) && !clientExcludeSet.has(c.id) && !extraCandidates.has(c.id)) {
                 extraCandidates.set(c.id, c);
               }
+            }
+          }
+          for (const item of sabbathRssRes) {
+            if (!poolIdSet.has(item.id)) {
+              poolIdSet.add(item.id);
+              reopenAdditions.push(item);
             }
           }
           for (const item of freshRssRes) {

@@ -154,7 +154,7 @@ function getNativeDiscoveryQueries(cat: ContentCategory): string[] {
   const mes = today.monthNamePt;
   return [
     `pr dudu batista ${wd} ${dd}/${mm}`,
-    `pr diego trindade licao jovem ${wd} ${dd}/${mm}`,
+    `pr diego trindade licao jovem ${wd}`,
     `pr samuel camilo ${wd} ${dd} de ${mes}`,
     `pr arilton licao ${wd} ${dd}/${mm}`,
     `pr paulo dresch escola sabatina ${wd} ${dd}/${mm}`,
