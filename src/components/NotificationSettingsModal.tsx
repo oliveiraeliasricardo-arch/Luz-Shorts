@@ -22,6 +22,7 @@ interface NotificationSettingsModalProps {
   supportMode: NotificationSupportMode;
   isStandalone: boolean;
   isNativeApp: boolean;
+  isEmbeddedIframe?: boolean;
   requiresIOSHomeScreen: boolean;
   permission: NotificationPermissionState;
   isSubscribed: boolean;
@@ -43,6 +44,7 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
   supportMode,
   isStandalone,
   isNativeApp,
+  isEmbeddedIframe = false,
   requiresIOSHomeScreen,
   permission,
   isSubscribed,
@@ -125,7 +127,9 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
             <p>
               {supportMode === 'native_android'
                 ? 'As notificações estão desativadas para o GraçaPlay no Android. Abra Configurações > Aplicativos > GraçaPlay > Notificações e ative a permissão.'
-                : 'As notificações estão bloqueadas nas permissões do navegador para este site. Toque no ícone de cadeado na barra de endereços e altere Notificações para Permitir.'}
+                : isEmbeddedIframe
+                  ? 'No modo incorporado do navegador as notificações ficam bloqueadas. Abra o GraçaPlay em uma nova aba para ativar os alertas.'
+                  : 'As notificações estão bloqueadas nas permissões do navegador para este site. Toque no ícone de cadeado na barra de endereços e altere Notificações para Permitir.'}
             </p>
             {supportMode === 'native_android' && onOpenSystemSettings && (
               <button
@@ -135,6 +139,16 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
               >
                 Abrir configurações do Android
               </button>
+            )}
+            {supportMode !== 'native_android' && isEmbeddedIframe && typeof window !== 'undefined' && (
+              <a
+                href={window.location.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center px-3 py-1.5 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-100 font-semibold transition-colors"
+              >
+                Abrir em nova aba
+              </a>
             )}
           </div>
         ) : supportMode === 'local_only' && !isSubscribed ? (

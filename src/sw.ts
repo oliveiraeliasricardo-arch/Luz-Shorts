@@ -174,6 +174,20 @@ sw.addEventListener('message', (rawEvent) => {
   }
 });
 
+function buildSwDeepLinkUrl(
+  videoId?: string,
+  videoTitle?: string,
+  channelTitle?: string,
+  category?: string
+): string {
+  if (!videoId) return '/';
+  const params = new URLSearchParams({ v: videoId });
+  if (videoTitle) params.set('vt', videoTitle.slice(0, 140));
+  if (channelTitle) params.set('vc', channelTitle.slice(0, 80));
+  if (category) params.set('vcat', category);
+  return `/?${params.toString()}`;
+}
+
 sw.addEventListener('push', (rawEvent) => {
   const event = rawEvent as SwPushEvent;
   const handlePush = async () => {
@@ -207,7 +221,13 @@ sw.addEventListener('push', (rawEvent) => {
     const title = data.title || 'GraçaPlay · Novo vídeo';
     const body = data.body || 'Um novo vídeo cristão foi adicionado para você.';
     const targetUrl =
-      data.url || (data.videoId ? `/?v=${encodeURIComponent(data.videoId)}` : '/');
+      data.url ||
+      buildSwDeepLinkUrl(
+        data.videoId,
+        data.videoTitle,
+        data.channelTitle,
+        data.category
+      );
 
     if (data.videoId) {
       await recordNotifiedVideoId(data.videoId);
@@ -258,7 +278,12 @@ sw.addEventListener('notificationclick', (rawEvent) => {
   const videoId = notifData?.videoId;
   const rawTargetUrl =
     notifData?.url ||
-    (videoId ? `/?v=${encodeURIComponent(videoId)}` : '/');
+    buildSwDeepLinkUrl(
+      videoId,
+      notifData?.videoTitle,
+      notifData?.channelTitle,
+      notifData?.category
+    );
   const fullTargetUrl = new URL(rawTargetUrl, sw.location.origin).href;
 
   const focusOrOpen = async () => {
@@ -339,7 +364,12 @@ sw.addEventListener('periodicsync', (rawEvent) => {
           videoTitle: fresh.title,
           channelTitle: fresh.channelTitle,
           category: fresh.category,
-          url: `/?v=${encodeURIComponent(fresh.id)}`,
+          url: buildSwDeepLinkUrl(
+            fresh.id,
+            fresh.title,
+            fresh.channelTitle,
+            fresh.category
+          ),
         },
       });
     } catch {

@@ -311,9 +311,11 @@ let inFlightCatalogPromise: Promise<{
   playlistTokens: Record<string, string | null>;
 }> | null = null;
 let lastReopenReplenishAtMs = 0;
+let lastFreshRssSyncAtMs = 0;
 let lastApiSearchDiscoveryAtMs = 0;
 let depthEnrichmentStarted = false;
 let youtubeApiBlockedUntilMs = 0;
+let latestCandidatesCache: { items: ChristianShort[]; fetchedAtMs: number } | null = null;
 
 function isYoutubeApiUsable(apiKey: string): boolean {
   return Boolean(apiKey) && Date.now() >= youtubeApiBlockedUntilMs;
@@ -3083,6 +3085,9 @@ export function warmCatalogInBackground(): void {
 }
 
 export async function fetchLatestNewVideoCandidates(): Promise<ChristianShort[]> {
+  if (latestCandidatesCache && Date.now() - latestCandidatesCache.fetchedAtMs < 60_000) {
+    return latestCandidatesCache.items;
+  }
   const apiKey = process.env.YOUTUBE_API_KEY?.trim() || '';
   const rssLatest = await fetchFromCuratedRss(0, 4500).catch(() => [] as ChristianShort[]);
   const catalogById = new Map<string, ChristianShort>();
@@ -3127,7 +3132,7 @@ export async function fetchLatestNewVideoCandidates(): Promise<ChristianShort[]>
   for (const item of verifiedRss) {
     merged.set(item.id, item);
   }
-  const recentCutoffMs = Date.now() - 48 * 60 * 60 * 1000;
+  const recentCutoffMs = Date.now() - 72 * 60 * 60 * 1000;
   for (const item of cachedCatalog?.items ?? []) {
     const pubMs = Date.parse(item.publishedAt);
     if (!merged.has(item.id) && Number.isFinite(pubMs) && pubMs >= recentCutoffMs) {
@@ -3138,7 +3143,12 @@ export async function fetchLatestNewVideoCandidates(): Promise<ChristianShort[]>
   const sortedCandidates = [...merged.values()]
     .filter(isCurrentDayEligibleItem)
     .sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
-  return filterOutUpcomingUnverifiedItems(sortedCandidates, { maxChecks: 40 });
+  const verified = await filterOutUpcomingUnverifiedItems(sortedCandidates, { maxChecks: 40 });
+  latestCandidatesCache = {
+    items: verified,
+    fetchedAtMs: Date.now(),
+  };
+  return verified;
 }
 
 export async function getCuratedChristianShorts(options: {
@@ -3214,9 +3224,9 @@ export async function getCuratedChristianShorts(options: {
   const validReqCat: ContentCategory | null =
     normalizeContentCategory(options.category) ?? null;
 
-  // On app reopen or pull-to-refresh, pull fresh rotated deep playlist pages + web discovery
-  // within a tight latency budget (<=2.8s when sparse, <=1.6s on normal refresh).
-  if (!trimmedQuery && (clientExcludeSet.size > 0 || options.forceRefresh || validReqCat)) {
+  // On app open or feed refresh, proactively fetch fresh uploads (RSS page 0) + rotated deep playlist pages + YouTube discovery
+  // within a responsive latency budget so brand-new and unseen videos appear immediately on every entry and refresh.
+  if (!trimmedQuery) {
     const cats: ContentCategory[] = [
       'pregacoes',
       'shorts',
@@ -3252,7 +3262,8 @@ export async function getCuratedChristianShorts(options: {
     );
     const startRotate = (Math.floor(requestRng() * cats.length) + requestEntropy) % cats.length;
     if (!validReqCat) {
-      for (let k = 0; k < cats.length && reopenDiscoveryCats.size < 3; k++) {
+      const targetDiscoveryCount = options.forceRefresh ? cats.length : 4;
+      for (let k = 0; k < cats.length && reopenDiscoveryCats.size < targetDiscoveryCount; k++) {
         reopenDiscoveryCats.add(cats[(startRotate + k) % cats.length]);
       }
     }
@@ -3264,6 +3275,10 @@ export async function getCuratedChristianShorts(options: {
       : lowUnseenCats.filter(
           (c) => unseenCountByCat[c] < 24 || (c === 'pregacoes' && lowPreacherDiversity)
         );
+
+    const shouldCheckFreshRssNow =
+      hasWarmCatalog &&
+      (Boolean(options.forceRefresh) || nowMs - lastFreshRssSyncAtMs > 60_000);
 
     const runReopenReplenish = async (): Promise<ChristianShort[]> => {
       const reopenAdditions: ChristianShort[] = [];
@@ -3299,7 +3314,7 @@ export async function getCuratedChristianShorts(options: {
           const matchingChannels = ALL_CURATED_CHANNELS.filter(
             (ch) => ch.defaultCategory === cat || ch.allowInCategories.includes(cat)
           );
-          const targetForCat = validReqCat ? 5 : options.forceRefresh ? 2 : cat === 'feliz7play' ? 2 : 3;
+          const targetForCat = validReqCat ? 5 : options.forceRefresh ? 3 : cat === 'feliz7play' ? 2 : 3;
           const shuffledCh = pickRotatedPlaylists(
             matchingChannels.map((c) => c.id),
             targetForCat + 3,
@@ -3322,7 +3337,7 @@ export async function getCuratedChristianShorts(options: {
               const tok = persistentPlaylistTokens[pid];
               if (
                 tok ||
-                ((validReqCat === 'escola_sabatina' || validReqCat === 'shorts') &&
+                ((validReqCat === 'escola_sabatina' || validReqCat === 'shorts' || options.forceRefresh) &&
                   (pid === `UU${suffix}` || pid === `UUSH${suffix}`) &&
                   tok === undefined)
               ) {
@@ -3348,8 +3363,16 @@ export async function getCuratedChristianShorts(options: {
         }
       }
 
-      if (discoveryTargets.length > 0 || reopenPlaylistPromises.length > 0 || sparseApiCats.length > 0) {
+      if (
+        discoveryTargets.length > 0 ||
+        reopenPlaylistPromises.length > 0 ||
+        sparseApiCats.length > 0 ||
+        shouldCheckFreshRssNow
+      ) {
         try {
+          if (shouldCheckFreshRssNow) {
+            lastFreshRssSyncAtMs = Date.now();
+          }
           const poolIdSet = new Set(poolItems.map((i) => i.id));
           const webSearchJobs: Array<{
             cat: ContentCategory;
@@ -3374,7 +3397,7 @@ export async function getCuratedChristianShorts(options: {
                 ? 3
                 : cat === 'escola_sabatina' && unseenCountByCat[cat] < 12
                 ? 4
-                : unseenCountByCat[cat] < 16
+                : unseenCountByCat[cat] < 16 || options.forceRefresh
                 ? 2
                 : 1;
             for (let j = 0; j < jobCount; j++) {
@@ -3390,7 +3413,10 @@ export async function getCuratedChristianShorts(options: {
 
           const combinedExcludeForDiscovery = new Set([...clientExcludeSet, ...poolIdSet]);
           const webApiKey = isYoutubeApiUsable(apiKey) ? apiKey : '';
-          const [playlistRes, discoveryRes, sparseApiRes] = await Promise.all([
+          const freshRssPromise = shouldCheckFreshRssNow
+            ? fetchFromCuratedRss(0, 2600).catch(() => [] as ChristianShort[])
+            : Promise.resolve([] as ChristianShort[]);
+          const [playlistRes, discoveryRes, sparseApiRes, freshRssRes] = await Promise.all([
             reopenPlaylistPromises.length > 0
               ? Promise.allSettled(reopenPlaylistPromises)
               : Promise.resolve([]),
@@ -3414,6 +3440,7 @@ export async function getCuratedChristianShorts(options: {
                   )
                 )
               : Promise.resolve([]),
+            freshRssPromise,
           ]);
 
           const extraCandidates = new Map<string, CandidateVideo>();
@@ -3422,6 +3449,25 @@ export async function getCuratedChristianShorts(options: {
             for (const c of r.value) {
               if (!poolIdSet.has(c.id) && !clientExcludeSet.has(c.id) && !extraCandidates.has(c.id)) {
                 extraCandidates.set(c.id, c);
+              }
+            }
+          }
+          for (const item of freshRssRes) {
+            if (!poolIdSet.has(item.id) && !clientExcludeSet.has(item.id) && !extraCandidates.has(item.id)) {
+              if (isYoutubeApiUsable(apiKey)) {
+                extraCandidates.set(item.id, {
+                  id: item.id,
+                  title: item.title,
+                  description: item.description,
+                  channelId: item.channelId,
+                  channelTitle: item.channelTitle,
+                  publishedAt: item.publishedAt,
+                  thumbnailUrl: item.thumbnailUrl,
+                  hintCategory: item.category,
+                });
+              } else {
+                poolIdSet.add(item.id);
+                reopenAdditions.push(item);
               }
             }
           }
@@ -3493,15 +3539,25 @@ export async function getCuratedChristianShorts(options: {
         unseenPregacoesActors >= 5;
 
     let reopenAdditions: ChristianShort[] = [];
-    if (!hasImmediateFeed && (totalUnseenInPool < 60 || lowMainCategoryStock || lowPreacherDiversity || options.forceRefresh)) {
-      const waitBudgetMs =
-        validReqCat && unseenCountByCat[validReqCat] < 6
-          ? 2400
-          : totalUnseenInPool < 10
-          ? 2000
-          : options.forceRefresh && totalUnseenInPool >= 80
-          ? 850
-          : 700;
+    const shouldAwaitReplenish =
+      Boolean(options.forceRefresh) ||
+      !hasImmediateFeed ||
+      shouldCheckFreshRssNow ||
+      totalUnseenInPool < 60 ||
+      lowMainCategoryStock ||
+      lowPreacherDiversity;
+
+    if (shouldAwaitReplenish) {
+      const waitBudgetMs = options.forceRefresh
+        ? 2600
+        : validReqCat && unseenCountByCat[validReqCat] < 6
+        ? 2500
+        : totalUnseenInPool < 15
+        ? 2400
+        : shouldCheckFreshRssNow
+        ? 1900
+        : 1400;
+      lastReopenReplenishAtMs = Date.now();
       const replenishPromise = runReopenReplenish();
       reopenAdditions = await raceWithTimeout(
         replenishPromise,
@@ -3511,12 +3567,7 @@ export async function getCuratedChristianShorts(options: {
       if (cachedCatalog) {
         poolItems = cachedCatalog.items;
       }
-    } else if (
-      lowMainCategoryStock ||
-      lowPreacherDiversity ||
-      totalUnseenInPool < 80 ||
-      Date.now() - lastReopenReplenishAtMs > 4_000
-    ) {
+    } else if (Date.now() - lastReopenReplenishAtMs > 4_000) {
       lastReopenReplenishAtMs = Date.now();
       void runReopenReplenish();
     }
@@ -3727,7 +3778,9 @@ export async function getCuratedChristianShorts(options: {
   // (never relaxing doctrinal, today+pastor, zero-premiere, or complete-sermon rules).
   const checkCategories: ContentCategory[] = validReqCat
     ? [validReqCat]
-    : ['pregacoes', 'shorts', 'escola_sabatina', 'louvores', 'testemunhos', 'feliz7play'];
+    : leanFeedItems.length === 0
+    ? ['pregacoes', 'shorts', 'escola_sabatina', 'louvores', 'testemunhos']
+    : [];
   const excludeOrderList = options.excludeIds ?? [];
   const recencyRank = new Map<string, number>();
   excludeOrderList.forEach((id, idx) => recencyRank.set(id, idx));
@@ -4335,7 +4388,10 @@ export async function getMoreChristianShorts(options: {
   );
 }
 
-export async function lookupSingleShort(videoId: string): Promise<ChristianShort | null> {
+export async function lookupSingleShort(
+  videoId: string,
+  hintCategory?: ContentCategory
+): Promise<ChristianShort | null> {
   if (!/^[a-zA-Z0-9_-]{11}$/.test(videoId)) {
     return null;
   }
@@ -4343,7 +4399,7 @@ export async function lookupSingleShort(videoId: string): Promise<ChristianShort
   if (cachedCatalog) {
     const found = cachedCatalog.items.find((item) => item.id === videoId);
     if (found) {
-      if (!isCurrentDayEligibleItem(found)) return null;
+      if (isUpcomingOrPremiereEntry(found.title, found.description, found.publishedAt)) return null;
       if (found.durationSeconds == null && (await isWatchPageUpcomingPremiere(found.id))) {
         return null;
       }
@@ -4405,8 +4461,9 @@ export async function lookupSingleShort(videoId: string): Promise<ChristianShort
           v.snippet.channelTitle || '',
           v.snippet.title || '',
           v.snippet.description || '',
-          undefined,
+          hintCategory,
           {
+            searchMode: Boolean(hintCategory),
             publishedAt: pubAt,
             isShortFormat:
               check.durationSeconds != null &&
@@ -4488,7 +4545,8 @@ export async function lookupSingleShort(videoId: string): Promise<ChristianShort
       (durationSeconds != null && durationSeconds > 0 && durationSeconds <= 185) ||
       /youtube\.com\/shorts\//i.test(watchHtml);
 
-    const classified = classifyShort(channelId, author, title, '', undefined, {
+    const classified = classifyShort(channelId, author, title, '', hintCategory, {
+      searchMode: Boolean(hintCategory),
       isShortFormat,
       durationSeconds,
     });

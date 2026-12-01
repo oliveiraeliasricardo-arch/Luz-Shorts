@@ -229,8 +229,15 @@ function parseOptionalIntParam(raw: unknown): number | undefined {
       return;
     }
 
+    const rawHint = typeof req.query.cat === 'string' ? req.query.cat.trim() : '';
+    const validHint = (
+      ['pregacoes', 'shorts', 'escola_sabatina', 'louvores', 'testemunhos', 'feliz7play'] as const
+    ).includes(rawHint as 'pregacoes' | 'shorts' | 'escola_sabatina' | 'louvores' | 'testemunhos' | 'feliz7play')
+      ? (rawHint as 'pregacoes' | 'shorts' | 'escola_sabatina' | 'louvores' | 'testemunhos' | 'feliz7play')
+      : undefined;
+
     try {
-      const shortItem = await lookupSingleShort(rawId);
+      const shortItem = await lookupSingleShort(rawId, validHint);
       if (!shortItem) {
         res.status(404).json({
           error: 'Vídeo não encontrado ou não atende aos critérios cristãos/doutrinários.',

@@ -128,7 +128,14 @@ async function waitForServiceWorkerReady(
     return null;
   }
   try {
-    const existing = await navigator.serviceWorker.getRegistration();
+    let existing = await navigator.serviceWorker.getRegistration();
+    if (!existing) {
+      const swUrl = import.meta.env.DEV ? '/dev-sw.js?dev-sw' : '/sw.js';
+      const swOpts: RegistrationOptions = import.meta.env.DEV
+        ? { type: 'module', scope: '/' }
+        : { scope: '/' };
+      existing = await navigator.serviceWorker.register(swUrl, swOpts).catch(() => undefined);
+    }
     if (existing?.active) return existing;
     const reg = await Promise.race([
       navigator.serviceWorker.ready,
@@ -136,7 +143,7 @@ async function waitForServiceWorkerReady(
         window.setTimeout(() => resolve(null), timeoutMs);
       }),
     ]);
-    return reg ?? (await navigator.serviceWorker.getRegistration()) ?? null;
+    return reg ?? (await navigator.serviceWorker.getRegistration()) ?? existing ?? null;
   } catch {
     return null;
   }
@@ -189,6 +196,19 @@ function resolveRemoteApiBase(rawBase: string): string {
   return '';
 }
 
+function buildClientDeepLinkUrl(
+  videoId: string,
+  videoTitle?: string,
+  channelTitle?: string,
+  category?: string
+): string {
+  const params = new URLSearchParams({ v: videoId });
+  if (videoTitle) params.set('vt', videoTitle.slice(0, 140));
+  if (channelTitle) params.set('vc', channelTitle.slice(0, 80));
+  if (category) params.set('vcat', category);
+  return `/?${params.toString()}`;
+}
+
 async function displayLocalOrSwNotification(
   title: string,
   body: string,
@@ -201,7 +221,10 @@ async function displayLocalOrSwNotification(
   }
 ): Promise<boolean> {
   try {
-    const reg = await waitForServiceWorkerReady(4000);
+    if (typeof Notification !== 'undefined' && Notification.permission !== 'granted') {
+      return false;
+    }
+    const reg = await waitForServiceWorkerReady(5000);
     const notifOptions: NotificationOptions & { image?: string; renotify?: boolean } = {
       body,
       icon: '/pwa-192x192.png',
@@ -215,7 +238,12 @@ async function displayLocalOrSwNotification(
             videoTitle: options.videoTitle,
             channelTitle: options.channelTitle,
             category: options.category,
-            url: `/?v=${encodeURIComponent(options.videoId)}`,
+            url: buildClientDeepLinkUrl(
+              options.videoId,
+              options.videoTitle,
+              options.channelTitle,
+              options.category
+            ),
           }
         : undefined,
     };
@@ -224,7 +252,23 @@ async function displayLocalOrSwNotification(
       return true;
     }
     if (typeof window !== 'undefined' && 'Notification' in window) {
-      new Notification(title, notifOptions);
+      const n = new Notification(title, notifOptions);
+      if (options?.videoId) {
+        n.onclick = () => {
+          window.focus();
+          window.dispatchEvent(
+            new CustomEvent('gracaplay-open-video', {
+              detail: {
+                videoId: options.videoId,
+                title: options.videoTitle,
+                channelTitle: options.channelTitle,
+                category: options.category,
+              },
+            })
+          );
+          n.close();
+        };
+      }
       return true;
     }
   } catch {
@@ -264,6 +308,16 @@ export function useVideoNotifications(apiBaseUrl = '') {
     getNativeNotificationBridge()
   );
   const isNativeApp = detectNativeCapacitorApp();
+
+  const isEmbeddedIframe =
+    typeof window !== 'undefined' &&
+    (() => {
+      try {
+        return window.self !== window.top;
+      } catch {
+        return true;
+      }
+    })();
 
   const isIOS =
     typeof navigator !== 'undefined' &&
@@ -365,7 +419,7 @@ export function useVideoNotifications(apiBaseUrl = '') {
             latest.id,
             ...known.filter((id) => id !== latest.id),
           ]);
-          await displayLocalOrSwNotification(
+          const shown = await displayLocalOrSwNotification(
             'GraçaPlay · Teste de notificação',
             latest.channelTitle
               ? `${latest.title} — ${latest.channelTitle}`
@@ -378,7 +432,7 @@ export function useVideoNotifications(apiBaseUrl = '') {
               image: latest.thumbnailUrl,
             }
           );
-          return latest;
+          return shown ? latest : null;
         }
 
         const known = readLocalNotifiedIds();
@@ -391,7 +445,7 @@ export function useVideoNotifications(apiBaseUrl = '') {
         if (!fresh) return null;
 
         writeLocalNotifiedIds([fresh.id, ...known]);
-        await displayLocalOrSwNotification(
+        const shown = await displayLocalOrSwNotification(
           'Novo vídeo no GraçaPlay',
           fresh.channelTitle
             ? `${fresh.title} — ${fresh.channelTitle}`
@@ -404,7 +458,7 @@ export function useVideoNotifications(apiBaseUrl = '') {
             image: fresh.thumbnailUrl,
           }
         );
-        return fresh;
+        return shown ? fresh : null;
       } catch {
         return null;
       }
@@ -456,8 +510,8 @@ export function useVideoNotifications(apiBaseUrl = '') {
         return;
       }
 
+      const stored = readStoredPrefs();
       if (supportMode === 'local_only') {
-        const stored = readStoredPrefs();
         if (active) setIsSubscribed(stored.enabled);
         const reg = await waitForServiceWorkerReady(3000);
         if (reg && stored.enabled) {
@@ -468,10 +522,37 @@ export function useVideoNotifications(apiBaseUrl = '') {
       }
 
       const reg = await waitForServiceWorkerReady(5000);
-      if (!reg || !active) return;
+      if (!reg || !active) {
+        if (active && stored.enabled && hasBasicNotification) {
+          setIsSubscribed(true);
+          void checkLocalUpdates(categoriesRef.current, false);
+        }
+        return;
+      }
 
       try {
         let existingSub = await reg.pushManager.getSubscription();
+        if (!existingSub && stored.enabled) {
+          // Auto-heal missing push subscription if user already enabled alerts and permission is granted
+          try {
+            const keyRes = await fetch(`${apiBase}/api/push/public-key`, {
+              cache: 'no-store',
+            });
+            if (keyRes.ok) {
+              const keyData = (await keyRes.json()) as { publicKey?: string };
+              if (keyData.publicKey) {
+                const appKey = urlBase64ToUint8Array(keyData.publicKey);
+                existingSub = await reg.pushManager.subscribe({
+                  userVisibleOnly: true,
+                  applicationServerKey: appKey,
+                });
+              }
+            }
+          } catch {
+            // Keep local fallback active
+          }
+        }
+
         if (existingSub) {
           // Verify existing browser subscription matches server's current VAPID key
           try {
@@ -509,12 +590,17 @@ export function useVideoNotifications(apiBaseUrl = '') {
               categories: categoriesRef.current,
             }),
           }).catch(() => {});
+          void checkLocalUpdates(categoriesRef.current, false);
         } else {
-          const stored = readStoredPrefs();
-          if (active) setIsSubscribed(stored.enabled && hasBasicNotification);
+          const isLocalActive = stored.enabled && hasBasicNotification;
+          if (active) setIsSubscribed(isLocalActive);
+          if (isLocalActive) {
+            await syncPrefsToServiceWorker(reg, categoriesRef.current);
+            void checkLocalUpdates(categoriesRef.current, false);
+          }
         }
       } catch {
-        if (active) setIsSubscribed(false);
+        if (active) setIsSubscribed(stored.enabled && hasBasicNotification);
       }
     };
 
@@ -632,9 +718,11 @@ export function useVideoNotifications(apiBaseUrl = '') {
 
         if (permResult !== 'granted') {
           setErrorMessage(
-            permResult === 'denied'
-              ? 'Permissão bloqueada no navegador. Libere as notificações nas configurações do site.'
-              : 'Permissão não concedida para enviar avisos.'
+            isEmbeddedIframe
+              ? 'O navegador bloqueia notificações dentro do modo incorporado. Abra o GraçaPlay em uma nova aba para ativar os alertas.'
+              : permResult === 'denied'
+                ? 'Permissão bloqueada no navegador. Libere as notificações nas configurações do site.'
+                : 'Permissão não concedida para enviar avisos.'
           );
           return false;
         }
@@ -683,6 +771,7 @@ export function useVideoNotifications(apiBaseUrl = '') {
             }
 
             await syncPrefsToServiceWorker(reg, targetCats);
+            await checkLocalUpdates(targetCats, false);
             writeStoredPrefs({ enabled: true, categories: targetCats });
             setCategories(targetCats);
             setIsSubscribed(true);
@@ -721,6 +810,7 @@ export function useVideoNotifications(apiBaseUrl = '') {
       apiBase,
       checkLocalUpdates,
       hasWebPush,
+      isEmbeddedIframe,
       isNativeApp,
       isSupported,
       nativeBridge,
@@ -812,6 +902,19 @@ export function useVideoNotifications(apiBaseUrl = '') {
         return;
       }
 
+      if (Notification.permission !== 'granted') {
+        const perm = await Notification.requestPermission().catch(() => Notification.permission);
+        setPermission(perm);
+        if (perm !== 'granted') {
+          setErrorMessage(
+            isEmbeddedIframe
+              ? 'O navegador bloqueia notificações dentro do modo incorporado. Abra o GraçaPlay em uma nova aba para receber alertas.'
+              : 'Permita as notificações no navegador para testar os alertas.'
+          );
+          return;
+        }
+      }
+
       const reg = await waitForServiceWorkerReady(5000);
       const sub = await reg?.pushManager?.getSubscription();
       if (sub) {
@@ -841,11 +944,10 @@ export function useVideoNotifications(apiBaseUrl = '') {
             error?: string;
           };
           if (res.ok && data.ok) {
-            // Confirm SW actually surfaced the push within 2s; otherwise trigger immediate SW/local alert
             await new Promise<void>((resolve) => {
               const start = Date.now();
               const poll = window.setInterval(() => {
-                if (pushConfirmedBySw || Date.now() - start >= 2000) {
+                if (pushConfirmedBySw || Date.now() - start >= 3000) {
                   window.clearInterval(poll);
                   resolve();
                 }
@@ -882,14 +984,18 @@ export function useVideoNotifications(apiBaseUrl = '') {
           'Notificação enviada! Verifique a barra de notificações do seu dispositivo.'
         );
       } else {
-        setErrorMessage('Não foi possível exibir a notificação de teste agora.');
+        setErrorMessage(
+          isEmbeddedIframe
+            ? 'O navegador bloqueou a exibição no modo incorporado. Abra o GraçaPlay em uma nova aba para receber as notificações.'
+            : 'Não foi possível exibir a notificação de teste agora. Verifique as permissões do navegador.'
+        );
       }
     } catch {
       setErrorMessage('Erro de conexão ao enviar notificação de teste.');
     } finally {
       setIsBusy(false);
     }
-  }, [apiBase, checkLocalUpdates, nativeBridge, remoteApiBase]);
+  }, [apiBase, checkLocalUpdates, isEmbeddedIframe, nativeBridge, remoteApiBase]);
 
   const openSystemSettings = useCallback(() => {
     nativeBridge?.openNotificationSettings?.();
@@ -900,6 +1006,7 @@ export function useVideoNotifications(apiBaseUrl = '') {
     supportMode,
     isStandalone,
     isNativeApp,
+    isEmbeddedIframe,
     requiresIOSHomeScreen,
     permission,
     isSubscribed,

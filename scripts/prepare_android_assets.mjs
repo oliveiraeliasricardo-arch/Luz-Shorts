@@ -285,8 +285,9 @@ public class VideoCheckReceiver extends BroadcastReceiver {
   private static final int JOB_ID = 7702;
   private static final long CHECK_INTERVAL_MS = 15L * 60L * 1000L;
   private static final long MAX_VIDEO_AGE_MS = 72L * 60L * 60L * 1000L;
+  public static final String KEY_LAST_CHECK_AT = "lastCheckAtMs";
   public static final ExecutorService EXECUTOR = Executors.newFixedThreadPool(4);
-  private static final ExecutorService FEED_POOL = Executors.newFixedThreadPool(4);
+  private static final ExecutorService FEED_POOL = Executors.newFixedThreadPool(6);
 
   private static final class VideoCandidate {
     final String id;
@@ -500,7 +501,10 @@ public class VideoCheckReceiver extends BroadcastReceiver {
       if (i > 0) sb.append(",");
       sb.append(knownList.get(i));
     }
-    prefs.edit().putString("knownIds", sb.toString()).apply();
+    prefs.edit()
+      .putString("knownIds", sb.toString())
+      .putLong(KEY_LAST_CHECK_AT, System.currentTimeMillis())
+      .apply();
 
     if (isFirstWarmup) {
       return;
@@ -653,11 +657,20 @@ public class VideoCheckReceiver extends BroadcastReceiver {
   private static long parseIsoTimeMs(String rawIso) {
     if (rawIso == null || rawIso.isEmpty()) return 0L;
     try {
-      String normalized = rawIso.trim().replaceFirst("(\\\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$", "");
+      String trimmed = rawIso.trim();
+      long tzOffsetMs = 0L;
+      Matcher tzMatcher = Pattern.compile("([+-])([0-9]{2}):?([0-9]{2})$").matcher(trimmed);
+      if (tzMatcher.find()) {
+        long sign = "-".equals(tzMatcher.group(1)) ? -1L : 1L;
+        long hours = Long.parseLong(tzMatcher.group(2));
+        long mins = Long.parseLong(tzMatcher.group(3));
+        tzOffsetMs = sign * (hours * 60L + mins) * 60L * 1000L;
+      }
+      String normalized = trimmed.replaceFirst("(\\\\.[0-9]+)?(Z|[+-][0-9]{2}:?[0-9]{2})$", "");
       SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US);
       sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
       Date parsed = sdf.parse(normalized);
-      return parsed != null ? parsed.getTime() : 0L;
+      return parsed != null ? (parsed.getTime() - tzOffsetMs) : 0L;
     } catch (Throwable ignored) {
       return 0L;
     }
@@ -666,7 +679,7 @@ public class VideoCheckReceiver extends BroadcastReceiver {
   private static List<VideoCandidate> fetchCandidatesFromRss(String categoriesCsv) {
     List<VideoCandidate> list = Collections.synchronizedList(new ArrayList<>());
     Set<String> selected = new HashSet<>(Arrays.asList(
-      (categoriesCsv == null ? "pregacoes,shorts,louvores,feliz7play" : categoriesCsv).split(",")
+      (categoriesCsv == null ? "pregacoes,shorts,escola_sabatina,louvores,testemunhos,feliz7play" : categoriesCsv).split(",")
     ));
 
     // Each entry: { feedUrl, category, channelTitle }
@@ -692,6 +705,26 @@ public class VideoCheckReceiver extends BroadcastReceiver {
         "https://www.youtube.com/feeds/videos.xml?playlist_id=UULFkSu5ibA15OcBWTjop72dPA",
         "pregacoes",
         "Terceiro Anjo"
+      });
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?playlist_id=UULFIa6p9HWw1hEEfHzfJOcSbA",
+        "pregacoes",
+        "Na Mira da Verdade"
+      });
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?playlist_id=UULFn4M9vLHegNuqM8tnL872cA",
+        "pregacoes",
+        "Rodrigo Silva Arqueologia"
+      });
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?playlist_id=UULFAUglmSESHH79_4vPjL_I-Q",
+        "pregacoes",
+        "Rádio Novo Tempo"
+      });
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?playlist_id=UULFJAO3KgZdEhCqwpkZyAYY6A",
+        "pregacoes",
+        "Adventistas Brasil"
       });
     }
     if (selected.contains("shorts")) {
@@ -721,6 +754,21 @@ public class VideoCheckReceiver extends BroadcastReceiver {
         "shorts",
         "Rodrigo Silva Arqueologia"
       });
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?playlist_id=UUSHJAO3KgZdEhCqwpkZyAYY6A",
+        "shorts",
+        "Adventistas Brasil"
+      });
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?playlist_id=UUSHkSu5ibA15OcBWTjop72dPA",
+        "shorts",
+        "Terceiro Anjo"
+      });
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?playlist_id=UUSHAUglmSESHH79_4vPjL_I-Q",
+        "shorts",
+        "Rádio Novo Tempo"
+      });
     }
     if (selected.contains("louvores")) {
       feeds.add(new String[]{
@@ -732,6 +780,21 @@ public class VideoCheckReceiver extends BroadcastReceiver {
         "https://www.youtube.com/feeds/videos.xml?channel_id=UCldCtvi4dAqZvd5-QLf5QvQ",
         "louvores",
         "Arautos do Rei"
+      });
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?channel_id=UCxDYiN3jS_3EuPSjhj1utbg",
+        "louvores",
+        "Gravadora Novo Tempo"
+      });
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?channel_id=UCPlmObuWWQegQCgLkTlS2cw",
+        "louvores",
+        "Daniel Lüdtke"
+      });
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?channel_id=UC_w2igv5oCWmO9gG0TE-Lag",
+        "louvores",
+        "Pedro Valença"
       });
       feeds.add(new String[]{
         "https://www.youtube.com/feeds/videos.xml?channel_id=UCQhkLOO40bmTMeLcbspKW8A",
@@ -750,6 +813,16 @@ public class VideoCheckReceiver extends BroadcastReceiver {
         "feliz7play",
         "Feliz7Play"
       });
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?channel_id=UC4E-81u6afu-KY14PPeg4VQ",
+        "feliz7play",
+        "Feliz7Kids"
+      });
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?channel_id=UCC_6_OXZRP5PVuzJLfINXLg",
+        "feliz7play",
+        "NT Kids"
+      });
     }
     if (selected.contains("testemunhos")) {
       feeds.add(new String[]{
@@ -757,12 +830,57 @@ public class VideoCheckReceiver extends BroadcastReceiver {
         "testemunhos",
         "Adventistas Brasil"
       });
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?channel_id=UCwR4Dq46B1a0Ce2RnahKLDw",
+        "testemunhos",
+        "Adventistas Sul"
+      });
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?channel_id=UCQ62PZK_94Rr8i96vJkYNXw",
+        "testemunhos",
+        "Adventistas Sudeste"
+      });
     }
     if (selected.contains("escola_sabatina")) {
       feeds.add(new String[]{
         "https://www.youtube.com/feeds/videos.xml?channel_id=UCSIjHSkAS_IpF7R-HIsn88Q",
         "escola_sabatina",
         "Pr Dudu Batista"
+      });
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?channel_id=UC0EqK_oNy4Gb7QThhcWlIgA",
+        "escola_sabatina",
+        "Pr. Diego Trindade"
+      });
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?channel_id=UCw6ZgfMHtcLn_O-YwRw27eA",
+        "escola_sabatina",
+        "Pr. Samuel Camilo"
+      });
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?channel_id=UCLa0xeWUGdFlw4s2mZLwv0w",
+        "escola_sabatina",
+        "Pr Paulo Dresch"
+      });
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?channel_id=UCZ5izlUsz7UpZnQOcxN4_dQ",
+        "escola_sabatina",
+        "Pr Samuel Ramos"
+      });
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?channel_id=UCd_fEdecs3BaUMvsK6FZMww",
+        "escola_sabatina",
+        "Lúcio Bérgamo"
+      });
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?channel_id=UCLb09BPgh7xrswJRgYQthuw",
+        "escola_sabatina",
+        "Lições da Bíblia"
+      });
+      feeds.add(new String[]{
+        "https://www.youtube.com/feeds/videos.xml?channel_id=UCqBWNMZ4WSSOvCiC4qRhz7Q",
+        "escola_sabatina",
+        "Safeliz Português"
       });
     }
 
@@ -813,6 +931,12 @@ public class VideoCheckReceiver extends BroadcastReceiver {
           )) {
             continue;
           }
+          if ("escola_sabatina".equals(feed[1]) && (
+            href.contains("/shorts/") ||
+            lower.contains("#short")
+          )) {
+            continue;
+          }
           if ("shorts".equals(feed[1]) && (
             !href.contains("/shorts/") ||
             lower.contains("parte 1") ||
@@ -830,7 +954,7 @@ public class VideoCheckReceiver extends BroadcastReceiver {
     }
 
     try {
-      List<Future<Void>> futures = FEED_POOL.invokeAll(tasks, 6500, TimeUnit.MILLISECONDS);
+      List<Future<Void>> futures = FEED_POOL.invokeAll(tasks, 8000, TimeUnit.MILLISECONDS);
       for (Future<Void> f : futures) {
         if (!f.isDone()) f.cancel(true);
       }
@@ -938,6 +1062,10 @@ public class MainActivity extends BridgeActivity {
     SharedPreferences prefs = getSharedPreferences(VideoCheckReceiver.PREFS_NAME, MODE_PRIVATE);
     if (prefs.getBoolean("enabled", false)) {
       VideoCheckReceiver.schedulePeriodic(this);
+      long lastCheckAt = prefs.getLong(VideoCheckReceiver.KEY_LAST_CHECK_AT, 0L);
+      if (System.currentTimeMillis() - lastCheckAt >= 15L * 60L * 1000L) {
+        VideoCheckReceiver.warmOrCheckAsync(this, false);
+      }
     }
   }
 

@@ -158,7 +158,13 @@ function ensureNonEmptyCategories(
   const checkCats: ContentCategory[] =
     targetCategory && targetCategory !== 'all' && targetCategory !== 'salvos'
       ? [targetCategory]
-      : ALL_CONTENT_CATEGORIES;
+      : unseenFresh.length === 0
+      ? MAIN_ALL_CATEGORIES
+      : [];
+
+  if (checkCats.length === 0) {
+    return unseenFresh;
+  }
 
   const resultIds = new Set(unseenFresh.map((i) => i.id));
   const additions: ChristianShort[] = [];
@@ -247,21 +253,47 @@ function readStoredIdList(key: string, legacyKey?: string): string[] {
   }
 }
 
-function getSharedVideoIdFromUrl(): string {
-  if (typeof window === 'undefined') return '';
-  try {
-    const raw = new URLSearchParams(window.location.search).get('v')?.trim() || '';
-    return /^[a-zA-Z0-9_-]{11}$/.test(raw) ? raw : '';
-  } catch {
-    return '';
-  }
-}
-
 interface NotificationVideoHint {
   videoId: string;
   title?: string;
   channelTitle?: string;
   category?: string;
+}
+
+let cachedInitialWebHint: NotificationVideoHint | null | undefined;
+function getSharedNotificationHintFromUrl(): NotificationVideoHint | null {
+  if (cachedInitialWebHint !== undefined) return cachedInitialWebHint;
+  cachedInitialWebHint = null;
+  if (typeof window === 'undefined') return null;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const rawId = params.get('v')?.trim() || '';
+    if (!/^[a-zA-Z0-9_-]{11}$/.test(rawId)) {
+      return null;
+    }
+    const rawTitle = params.get('vt')?.trim() || undefined;
+    const rawChannel = params.get('vc')?.trim() || undefined;
+    const rawCat = params.get('vcat')?.trim() || undefined;
+    cachedInitialWebHint = {
+      videoId: rawId,
+      title: rawTitle,
+      channelTitle: rawChannel,
+      category: rawCat,
+    };
+    // Clear query params after capturing hint so subsequent reloads load fresh feed videos
+    if (params.has('v')) {
+      params.delete('v');
+      params.delete('vt');
+      params.delete('vc');
+      params.delete('vcat');
+      const nextSearch = params.toString();
+      const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', nextUrl);
+    }
+    return cachedInitialWebHint;
+  } catch {
+    return null;
+  }
 }
 
 let cachedInitialNativeHint: NotificationVideoHint | null | undefined;
@@ -302,7 +334,7 @@ function consumeInitialNativeNotificationHint(): NotificationVideoHint | null {
 }
 
 function buildOptimisticShortFromHint(hint: NotificationVideoHint): ChristianShort | null {
-  if (!hint.videoId || !/^[a-zA-Z0-9_-]{11}$/.test(hint.videoId) || !hint.title) {
+  if (!hint.videoId || !/^[a-zA-Z0-9_-]{11}$/.test(hint.videoId)) {
     return null;
   }
   const resolvedCat = normalizeContentCategory(hint.category) ?? 'pregacoes';
@@ -315,10 +347,10 @@ function buildOptimisticShortFromHint(hint: NotificationVideoHint): ChristianSho
       : 'cristao_geral';
   return buildShortRecord({
     id: hint.videoId,
-    title: hint.title,
+    title: hint.title?.trim() || 'Vídeo da notificação',
     description: '',
     channelId: '',
-    channelTitle: hint.channelTitle || 'GraçaPlay',
+    channelTitle: hint.channelTitle?.trim() || 'GraçaPlay',
     publishedAt: new Date().toISOString(),
     category: resolvedCat,
     doctrineScope,
@@ -506,32 +538,24 @@ function formatPrefetchedDurationLabel(totalSeconds: number): string {
 
 export function App() {
   const [allShorts, setAllShorts] = useState<ChristianShort[]>(() => {
-    const cachedRaw = readCachedFeedSnapshot().filter(isCurrentDayPlayableItem);
-    const initialSeen = readStoredIdList(SEEN_STORAGE_KEY, LEGACY_SEEN_STORAGE_KEY);
-    const initialTop = readStoredIdList(LAST_SESSION_TOP_KEY);
-    const initialTitles = readStoredIdList(SEEN_TITLES_STORAGE_KEY);
-    const prioritized =
-      cachedRaw.length > 0
+    const nativeHint = consumeInitialNativeNotificationHint();
+    const webHint = getSharedNotificationHintFromUrl();
+    const startupHint = nativeHint || webHint;
+    if (startupHint?.videoId) {
+      const optimistic = buildOptimisticShortFromHint(startupHint);
+      return optimistic ? [optimistic] : [];
+    }
+    // Always fetch brand-new videos on every app open when online; use offline snapshot only when offline
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      const cachedRaw = readCachedFeedSnapshot().filter(isCurrentDayPlayableItem);
+      const initialSeen = readStoredIdList(SEEN_STORAGE_KEY, LEGACY_SEEN_STORAGE_KEY);
+      const initialTop = readStoredIdList(LAST_SESSION_TOP_KEY);
+      const initialTitles = readStoredIdList(SEEN_TITLES_STORAGE_KEY);
+      return cachedRaw.length > 0
         ? prioritizeAndShuffleFeed(cachedRaw, initialSeen, initialTop, initialTitles)
         : [];
-    const nativeHint = consumeInitialNativeNotificationHint();
-    const deepLinkId = nativeHint?.videoId || getSharedVideoIdFromUrl();
-    if (deepLinkId) {
-      const deepIdx = prioritized.findIndex((item) => item.id === deepLinkId);
-      if (deepIdx >= 0) {
-        const reordered = [...prioritized];
-        const [picked] = reordered.splice(deepIdx, 1);
-        return [picked, ...reordered];
-      }
-      if (nativeHint) {
-        const optimistic = buildOptimisticShortFromHint(nativeHint);
-        if (optimistic) {
-          return [optimistic, ...prioritized];
-        }
-      }
-      return [];
     }
-    return prioritized;
+    return [];
   });
   const [sourceMode, setSourceMode] = useState<'youtube_api' | 'curated_rss'>('curated_rss');
   const [apiKeyConfigured, setApiKeyConfigured] = useState(false);
@@ -595,11 +619,13 @@ export function App() {
   });
 
   const initialDeepLinkHint = consumeInitialNativeNotificationHint();
-  const initialPinnedVideoId = initialDeepLinkHint?.videoId || getSharedVideoIdFromUrl();
+  const initialWebHint = getSharedNotificationHintFromUrl();
+  const initialStartupHint = initialDeepLinkHint || initialWebHint;
+  const initialPinnedVideoId = initialStartupHint?.videoId || '';
   const [pinnedVideoId, setPinnedVideoId] = useState<string>(initialPinnedVideoId);
   const pinnedVideoIdRef = useRef<string>(initialPinnedVideoId);
   const pinnedVideoItemRef = useRef<ChristianShort | null>(
-    initialDeepLinkHint ? buildOptimisticShortFromHint(initialDeepLinkHint) : null
+    initialStartupHint ? buildOptimisticShortFromHint(initialStartupHint) : null
   );
   const isCatalogFetchInFlightRef = useRef<boolean>(false);
   const [playbackSettledVideoId, setPlaybackSettledVideoId] = useState<string | null>(null);
@@ -755,9 +781,10 @@ export function App() {
   const resolveDeepLinkShort = useCallback(
     async (hint: NotificationVideoHint): Promise<ChristianShort | null> => {
       const nativeApp = isNativeCapacitorApp();
+      const catQuery = hint.category ? `?cat=${encodeURIComponent(hint.category)}` : '';
       if (!nativeApp || API_BASE_URL.length > 0) {
         try {
-          const res = await fetch(`${API_BASE_URL}/api/shorts/video/${hint.videoId}`, {
+          const res = await fetch(`${API_BASE_URL}/api/shorts/video/${hint.videoId}${catQuery}`, {
             signal: AbortSignal.timeout(6500),
           });
           if (res.ok) {
@@ -765,19 +792,58 @@ export function App() {
             if (single?.id === hint.videoId) return single;
           }
         } catch {
-          // Fall through to native or optimistic fallback below
+          // Fall through to native or oEmbed fallback below
         }
       }
       if (nativeApp) {
         const nativeResolved = await lookupSingleShortNative(hint.videoId, hint);
         if (nativeResolved) return nativeResolved;
+      } else {
+        try {
+          const oembedRes = await fetch(
+            `https://www.youtube.com/oembed?url=${encodeURIComponent(
+              `https://www.youtube.com/watch?v=${hint.videoId}`
+            )}&format=json`,
+            { signal: AbortSignal.timeout(4500) }
+          );
+          if (oembedRes.ok) {
+            const oembed = (await oembedRes.json()) as {
+              title?: string;
+              author_name?: string;
+              thumbnail_url?: string;
+            };
+            if (oembed.title) {
+              const resolvedCat = normalizeContentCategory(hint.category) ?? 'pregacoes';
+              const doctrineScope =
+                resolvedCat === 'pregacoes' ||
+                resolvedCat === 'shorts' ||
+                resolvedCat === 'escola_sabatina' ||
+                resolvedCat === 'feliz7play'
+                  ? 'adventista'
+                  : 'cristao_geral';
+              return buildShortRecord({
+                id: hint.videoId,
+                title: oembed.title,
+                description: '',
+                channelId: '',
+                channelTitle: oembed.author_name || hint.channelTitle || 'GraçaPlay',
+                publishedAt: new Date().toISOString(),
+                thumbnailUrl: oembed.thumbnail_url,
+                category: resolvedCat,
+                doctrineScope,
+              });
+            }
+          }
+        } catch {
+          // Fall through to optimistic short record
+        }
       }
       return buildOptimisticShortFromHint(hint);
     },
     []
   );
 
-  // Open the exact video when user taps a background push or native Android notification
+  // Open the exact video when user taps a background push, web notification, or native Android notification
   useEffect(() => {
     const openNotificationVideo = async (hint: NotificationVideoHint) => {
       const targetId = hint.videoId;
@@ -804,10 +870,19 @@ export function App() {
         setLoading(false);
         setActiveIndex(0);
         if (feedRef.current) feedRef.current.scrollTo({ top: 0, behavior: 'auto' });
+        if (picked.title === 'Vídeo da notificação') {
+          const enriched = await resolveDeepLinkShort(hint);
+          if (enriched && pinnedVideoIdRef.current === targetId) {
+            pinnedVideoItemRef.current = enriched;
+            const enrichedAll = [enriched, ...allShortsRef.current.filter((i) => i.id !== enriched.id)];
+            allShortsRef.current = enrichedAll;
+            setAllShorts(enrichedAll);
+          }
+        }
         return;
       }
 
-      // Show optimistic card immediately when notification carried video metadata
+      // Show optimistic card immediately so player mounts with exact videoId right away
       const optimistic = buildOptimisticShortFromHint(hint);
       if (optimistic) {
         pinnedVideoItemRef.current = optimistic;
@@ -871,8 +946,9 @@ export function App() {
       }
     };
 
-    if (initialDeepLinkHint?.videoId) {
-      void openNotificationVideo(initialDeepLinkHint);
+    const startupHint = initialDeepLinkHint || initialWebHint;
+    if (startupHint?.videoId) {
+      void openNotificationVideo(startupHint);
     }
 
     window.addEventListener('gracaplay-open-video', handleNativeOpenVideo);
@@ -886,7 +962,7 @@ export function App() {
         navigator.serviceWorker.removeEventListener('message', handleSwMessage);
       }
     };
-  }, [initialDeepLinkHint, resolveDeepLinkShort]);
+  }, [initialDeepLinkHint, initialWebHint, resolveDeepLinkShort]);
 
   useEffect(() => {
     const handleNativePipChange = (e: Event) => {
@@ -1078,7 +1154,7 @@ export function App() {
         pinnedVideoItemRef.current = null;
         setPinnedVideoId('');
       } else {
-        const targetPinnedId = pinnedVideoIdRef.current || getSharedVideoIdFromUrl();
+        const targetPinnedId = pinnedVideoIdRef.current;
         if (targetPinnedId) {
           const existingInItems = items.findIndex((item) => item.id === targetPinnedId);
           if (existingInItems >= 0) {
@@ -1091,14 +1167,22 @@ export function App() {
               (pinnedVideoItemRef.current?.id === targetPinnedId
                 ? pinnedVideoItemRef.current
                 : null);
-            if (existingInCurrent) {
+            if (existingInCurrent && existingInCurrent.title !== 'Vídeo da notificação') {
               pinnedVideoItemRef.current = existingInCurrent;
               items = [existingInCurrent, ...items.filter((i) => i.id !== existingInCurrent.id)];
             } else {
-              const singleItem = await resolveDeepLinkShort({ videoId: targetPinnedId });
+              const singleItem = await resolveDeepLinkShort({
+                videoId: targetPinnedId,
+                title: existingInCurrent?.title !== 'Vídeo da notificação' ? existingInCurrent?.title : undefined,
+                channelTitle: existingInCurrent?.channelTitle,
+                category: existingInCurrent?.category,
+              });
               if (singleItem) {
                 pinnedVideoItemRef.current = singleItem;
                 items = [singleItem, ...items.filter((i) => i.id !== singleItem.id)];
+              } else if (existingInCurrent) {
+                pinnedVideoItemRef.current = existingInCurrent;
+                items = [existingInCurrent, ...items.filter((i) => i.id !== existingInCurrent.id)];
               }
             }
           }
@@ -1189,11 +1273,12 @@ export function App() {
 
   const loadShorts = useCallback(
     async (forceRefresh = false) => {
-      const hasInitialCache = !forceRefresh && allShortsRef.current.length > 0;
+      const hasPinnedOpening = Boolean(pinnedVideoIdRef.current) && allShortsRef.current.length > 0;
+      const preserveOnThisLoad = !forceRefresh && hasPinnedOpening;
       isCatalogFetchInFlightRef.current = true;
       if (forceRefresh) {
         setIsRefreshing(true);
-      } else if (!hasInitialCache) {
+      } else if (allShortsRef.current.length === 0) {
         setLoading(true);
       }
       setError(null);
@@ -1210,7 +1295,7 @@ export function App() {
           new Set([
             ...seenIdsRef.current.slice(0, 5000),
             ...lastSessionTopRef.current.slice(0, 2900),
-            ...(forceRefresh ? allShortsRef.current.slice(0, 100).map((i) => i.id) : []),
+            ...(forceRefresh ? allShortsRef.current.slice(0, 240).map((i) => i.id) : []),
           ])
         ).slice(0, 8000);
 
@@ -1243,7 +1328,7 @@ export function App() {
 
         if (!data) {
           // Two-stage parallel native bootstrap when APK starts cold without cached feed
-          if (!forceRefresh && !hasInitialCache) {
+          if (!forceRefresh && !preserveOnThisLoad) {
             const fullDataPromise = fetchShortsOnNativeDevice(
               false,
               0,
@@ -1273,13 +1358,35 @@ export function App() {
           }
         }
 
-        await applyFeedPayload(data, forceRefresh, hasInitialCache);
+        await applyFeedPayload(data, forceRefresh, preserveOnThisLoad);
       } catch (err) {
-        if (forceRefresh || allShortsRef.current.length === 0) {
+        if (allShortsRef.current.length === 0) {
+          const offlineSnapshot = readCachedFeedSnapshot().filter(isCurrentDayPlayableItem);
+          const offlineFallback =
+            offlineSnapshot.length > 0
+              ? prioritizeAndShuffleFeed(
+                  offlineSnapshot,
+                  seenIdsRef.current,
+                  lastSessionTopRef.current,
+                  seenTitleKeysRef.current
+                )
+              : [];
+          if (offlineFallback.length > 0) {
+            allShortsRef.current = offlineFallback;
+            setAllShorts(offlineFallback);
+            setLoading(false);
+          } else {
+            setError(
+              err instanceof Error
+                ? err.message
+                : 'Não foi possível carregar os vídeos cristãos.'
+            );
+          }
+        } else if (forceRefresh) {
           setError(
             err instanceof Error
               ? err.message
-              : 'Não foi possível carregar os vídeos cristãos.'
+              : 'Não foi possível atualizar os vídeos cristãos.'
           );
         }
       } finally {
@@ -1292,33 +1399,27 @@ export function App() {
   );
 
   useEffect(() => {
-    const hasOpeningCache = allShortsRef.current.length > 0;
-    // Rotate out any cached opening videos immediately on mount so rapid reopen stays fresh
-    if (hasOpeningCache) {
-      const opening = allShortsRef.current[0];
-      if (opening && opening.id !== pinnedVideoIdRef.current) {
-        markShortSeen(opening.id, opening.title);
-      }
-      const openingIds = allShortsRef.current
+    // Retire any surfaced opening items from a previous session snapshot in memory + storage
+    // before requesting today's fresh batch so app open never repeats previous-session top videos.
+    const previousCache = readCachedFeedSnapshot();
+    if (previousCache.length > 0) {
+      const openingIds = previousCache
         .filter((item) => item.id !== pinnedVideoIdRef.current)
-        .slice(0, 8)
+        .slice(0, 12)
         .map((item) => item.id);
       if (openingIds.length > 0) {
-        persistNextSessionTopIds(openingIds, false);
+        persistNextSessionTopIds(openingIds, true);
+      }
+      try {
+        localStorage.removeItem(FEED_CACHE_STORAGE_KEY);
+      } catch {
+        // Ignore storage errors
       }
     }
     // Pre-warm YouTube IFrame Player API immediately on mount for faster first playback
     loadYouTubeIframeApi().catch(() => {});
-
-    // Give the opening YouTube stream priority on initial bandwidth when cached items are already visible
-    if (hasOpeningCache) {
-      const timer = window.setTimeout(() => {
-        void loadShorts(false);
-      }, 1100);
-      return () => window.clearTimeout(timer);
-    }
     void loadShorts(false);
-  }, [loadShorts, markShortSeen, persistNextSessionTopIds]);
+  }, [loadShorts, persistNextSessionTopIds]);
 
   // Unlock Web autoplay audio seamlessly on the very first user gesture anywhere
   useEffect(() => {
@@ -2227,16 +2328,23 @@ export function App() {
   const handleRefreshFeed = useCallback(() => {
     const currentIdx = activeIndexRef.current;
     const currentVisible = visibleShortsRef.current;
-    const displayedSoFar = currentVisible.slice(0, currentIdx + 1);
-    if (displayedSoFar.length > 0) {
-      markShortsSeenBatch(displayedSoFar);
+    const displayedAndHead = currentVisible.slice(0, Math.max(currentIdx + 4, 6));
+    if (displayedAndHead.length > 0) {
+      markShortsSeenBatch(displayedAndHead);
     }
-    const surfacedInView = [
-      ...currentVisible.slice(0, Math.max(currentIdx + 8, 24)).map((i) => i.id),
-      ...allShortsRef.current.slice(0, 24).map((i) => i.id),
-    ];
+    const surfacedInView = Array.from(
+      new Set([
+        ...currentVisible.slice(0, Math.max(currentIdx + 30, 60)).map((i) => i.id),
+        ...allShortsRef.current.slice(0, 120).map((i) => i.id),
+      ])
+    );
     if (surfacedInView.length > 0) {
       persistNextSessionTopIds(surfacedInView, true);
+    }
+    try {
+      localStorage.removeItem(FEED_CACHE_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
     }
     loadShorts(true);
   }, [markShortsSeenBatch, persistNextSessionTopIds, loadShorts]);
@@ -3077,6 +3185,7 @@ export function App() {
             supportMode={videoNotifications.supportMode}
             isStandalone={videoNotifications.isStandalone}
             isNativeApp={videoNotifications.isNativeApp}
+            isEmbeddedIframe={videoNotifications.isEmbeddedIframe}
             requiresIOSHomeScreen={videoNotifications.requiresIOSHomeScreen}
             permission={videoNotifications.permission}
             isSubscribed={videoNotifications.isSubscribed}

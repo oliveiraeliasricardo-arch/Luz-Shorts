@@ -256,6 +256,16 @@ export function removePushSubscription(endpoint: unknown): boolean {
   return false;
 }
 
+function buildVideoDeepLinkUrl(video: Pick<ChristianShort, 'id' | 'title' | 'channelTitle' | 'category'>): string {
+  const params = new URLSearchParams({
+    v: video.id,
+    vt: (video.title || '').slice(0, 140),
+    vc: (video.channelTitle || '').slice(0, 80),
+    vcat: video.category,
+  });
+  return `/?${params.toString()}`;
+}
+
 function buildVideoNotificationPayload(video: ChristianShort, extraCount = 0) {
   const catLabel = CATEGORY_LABELS[video.category] || 'Cristão';
   const title =
@@ -277,7 +287,7 @@ function buildVideoNotificationPayload(video: ChristianShort, extraCount = 0) {
     videoTitle: video.title,
     channelTitle: video.channelTitle,
     category: video.category,
-    url: `/?v=${encodeURIComponent(video.id)}`,
+    url: buildVideoDeepLinkUrl(video),
   });
 }
 
@@ -350,7 +360,7 @@ export async function sendTestPushToEndpoint(
         videoTitle: sampleVideo.title,
         channelTitle: sampleVideo.channelTitle,
         category: sampleVideo.category,
-        url: `/?v=${encodeURIComponent(sampleVideo.id)}`,
+        url: buildVideoDeepLinkUrl(sampleVideo),
       })
     : JSON.stringify({
         title: 'GraçaPlay · Notificações ativadas',

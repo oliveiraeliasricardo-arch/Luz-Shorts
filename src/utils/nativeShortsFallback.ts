@@ -99,6 +99,10 @@ const NATIVE_DISCOVERY_QUERIES: Record<Exclude<ContentCategory, 'escola_sabatina
     'na mira da verdade completo',
     'pr ivan saraiva está escrito',
     'pr gilson brito pregação completa',
+    'sermão adventista completo sábado',
+    'pr rafael rossi pregação adventista',
+    'pr luís gonçalves pregação adventista',
+    'pr herbert boger pregação adventista',
   ],
   shorts: [
     'pregação curta adventista #shorts',
@@ -109,6 +113,8 @@ const NATIVE_DISCOVERY_QUERIES: Record<Exclude<ContentCategory, 'escola_sabatina
     'na mira da verdade #shorts',
     'pr ivan saraiva #shorts',
     'palavra de deus novo tempo #shorts',
+    'reflexão bíblica adventista #shorts',
+    'versículo do dia adventista #shorts',
   ],
   louvores: [
     'novo hinário adventista hino',
@@ -117,16 +123,23 @@ const NATIVE_DISCOVERY_QUERIES: Record<Exclude<ContentCategory, 'escola_sabatina
     'arautos do rei louvor',
     'louvor gospel adoração',
     'daniel lüdke salmos louvor',
+    'ministério jovem adventista música',
+    'gravadora novo tempo clipe',
+    'quarteto arautos do rei hino',
   ],
   testemunhos: [
     'testemunho cristão conversão real',
     'testemunho adventista milagre deus',
     'testemunho novo tempo conversão',
+    'história real fé adventista novo tempo',
+    'batismo testemunho igreja adventista',
   ],
   feliz7play: [
     'feliz7play filme cristão adventista',
     'defensores da bíblia feliz7play',
     'feliz7kids desenho bíblico adventista',
+    'nt kids desenho cristão novo tempo',
+    'série adventista feliz7play completa',
   ],
 };
 
@@ -144,6 +157,8 @@ function getNativeDiscoveryQueries(cat: ContentCategory): string[] {
     `pr diego trindade licao jovem ${wd} ${dd}/${mm}`,
     `pr samuel camilo ${wd} ${dd} de ${mes}`,
     `pr arilton licao ${wd} ${dd}/${mm}`,
+    `pr paulo dresch escola sabatina ${wd} ${dd}/${mm}`,
+    `pr samuel ramos licao ${wd} ${dd}/${mm}`,
     `pastor escola sabatina ${wd} ${dd}/${mm}`,
   ];
 }
@@ -259,6 +274,17 @@ function nextNativeArchivePage(randomOffset?: number): number {
   }
 }
 
+const NATIVE_SP_ROTATION: Array<{
+  sp: string;
+  mode: 'week' | 'month' | 'year' | 'latest' | 'relevance';
+}> = [
+  { sp: '&sp=EgIIAw%253D%253D', mode: 'week' },
+  { sp: '&sp=EgIIBA%253D%253D', mode: 'month' },
+  { sp: '&sp=CAISAhAB', mode: 'latest' },
+  { sp: '&sp=EgIIBQ%253D%253D', mode: 'year' },
+  { sp: '', mode: 'relevance' },
+];
+
 export async function fetchShortsOnNativeDevice(
   forceRefresh = false,
   pageIndex = 0,
@@ -274,8 +300,13 @@ export async function fetchShortsOnNativeDevice(
   if (pageIndex <= 2) {
     if (archivePage > 0 && pageIndex === 0) {
       requests.push(
-        fetchCuratedRssWithAdapter((url) => nativeFetchText(url, 3200), archivePage),
-        fetchCuratedRssWithAdapter((url) => nativeFetchText(url, 3200), 0)
+        fetchCuratedRssWithAdapter((url) => nativeFetchText(url, 3200), 0),
+        fetchCuratedRssWithAdapter((url) => nativeFetchText(url, 3200), archivePage)
+      );
+    } else if (forceRefresh && pageIndex === 0) {
+      requests.push(
+        fetchCuratedRssWithAdapter((url) => nativeFetchText(url, 3200), 0),
+        fetchCuratedRssWithAdapter((url) => nativeFetchText(url, 3200), 1)
       );
     } else {
       requests.push(
@@ -284,21 +315,56 @@ export async function fetchShortsOnNativeDevice(
     }
   }
 
-  // Deep live YouTube discovery directly from device so standalone APK never runs out of fresh videos
-  const discoveryCats: ContentCategory[] =
+  // Deep live YouTube discovery directly from device so standalone APK always loads new unseen videos
+  const baseCats: ContentCategory[] =
     targetCategory && targetCategory !== 'all'
-      ? [targetCategory, targetCategory]
-      : ['pregacoes', 'shorts', 'louvores', 'escola_sabatina', 'testemunhos', 'feliz7play'];
-  const entropy = Math.abs((seed ?? 0) + (randomOffset ?? 0) + pageIndex * 7);
-  discoveryCats.forEach((cat, idx) => {
+      ? [targetCategory, targetCategory, targetCategory]
+      : forceRefresh
+        ? [
+            'pregacoes',
+            'shorts',
+            'louvores',
+            'escola_sabatina',
+            'pregacoes',
+            'shorts',
+            'testemunhos',
+            'feliz7play',
+          ]
+        : ['pregacoes', 'shorts', 'louvores', 'escola_sabatina', 'testemunhos', 'feliz7play'];
+  const entropy = Math.abs(
+    (seed ?? Math.floor(Date.now() / 1000)) + (randomOffset ?? 0) + pageIndex * 7
+  );
+  baseCats.forEach((cat, idx) => {
     const queries = getNativeDiscoveryQueries(cat);
-    const q = queries[(entropy + idx) % queries.length];
-    const sp =
-      cat === 'escola_sabatina'
-        ? '&sp=EgIIAw%253D%253D'
-        : cat === 'shorts'
-        ? '&sp=EgIYAQ%253D%253D'
-        : '&sp=EgIIBA%253D%253D';
+    const q = queries[(entropy + idx * 3) % queries.length];
+    let sp: string;
+    let sortMode: 'week' | 'month' | 'year' | 'latest' | 'relevance';
+    if (cat === 'escola_sabatina') {
+      const esFilter =
+        (entropy + idx) % 2 === 0
+          ? { sp: '&sp=EgIIAw%253D%253D', mode: 'week' as const }
+          : { sp: '&sp=CAISAhAB', mode: 'latest' as const };
+      sp = esFilter.sp;
+      sortMode = esFilter.mode;
+    } else if (cat === 'shorts') {
+      const shortVariants: Array<{
+        sp: string;
+        mode: 'week' | 'month' | 'latest' | 'relevance';
+      }> = [
+        { sp: '&sp=EgIYAQ%253D%253D', mode: 'month' },
+        { sp: '&sp=EgIIAw%253D%253D', mode: 'week' },
+        { sp: '&sp=CAISAhAB', mode: 'latest' },
+        { sp: '', mode: 'relevance' },
+      ];
+      const chosen = shortVariants[(entropy + idx) % shortVariants.length];
+      sp = chosen.sp;
+      sortMode = chosen.mode;
+    } else {
+      const chosen = NATIVE_SP_ROTATION[(entropy + idx) % NATIVE_SP_ROTATION.length];
+      sp = chosen.sp;
+      sortMode = chosen.mode;
+    }
+
     requests.push(
       (async () => {
         const html = await nativeFetchText(
@@ -309,7 +375,7 @@ export async function fetchShortsOnNativeDevice(
         return extractCuratedItemsFromYoutubeSearchHtml(
           html,
           cat,
-          cat === 'escola_sabatina' ? 'week' : 'month',
+          sortMode,
           excludeSet
         );
       })()
@@ -330,13 +396,17 @@ export async function fetchShortsOnNativeDevice(
   const allCompliant = await verifyNativeNullItems([...merged.values()], 24);
   const unseenItems = allCompliant.filter((item) => !excludeSet.has(item.id));
 
-  // Rule-preserving anti-empty safeguard on native APK
+  // Rule-preserving anti-empty safeguard on native APK:
+  // On 'all' feed, keep unseen videos pure unless zero unseen remain;
+  // on explicit category tabs, recycle only if that tab has zero unseen videos.
   const recencyRank = new Map<string, number>();
   excludeIds.forEach((id, idx) => recencyRank.set(id, idx));
   const checkCats: ContentCategory[] =
     targetCategory && targetCategory !== 'all'
       ? [targetCategory]
-      : ['pregacoes', 'shorts', 'escola_sabatina', 'louvores', 'testemunhos', 'feliz7play'];
+      : unseenItems.length === 0
+        ? ['pregacoes', 'shorts', 'escola_sabatina', 'louvores', 'testemunhos', 'feliz7play']
+        : [];
   const sliceIds = new Set(unseenItems.map((i) => i.id));
   for (const cat of checkCats) {
     if (unseenItems.some((i) => i.category === cat)) continue;
