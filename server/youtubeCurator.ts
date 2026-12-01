@@ -3201,6 +3201,7 @@ export function warmCatalogInBackground(): void {
   const apiKeyConfigured = apiKey.length > 0;
   inFlightCatalogPromise = buildBaseCatalog(apiKey, apiKeyConfigured, false)
     .then((result) => {
+      lastFreshRssSyncAtMs = Date.now();
       if (!depthEnrichmentStarted) {
         depthEnrichmentStarted = true;
         void enrichCatalogDepth(apiKey, apiKeyConfigured);
@@ -3354,6 +3355,7 @@ export async function getCuratedChristianShorts(options: {
 
   // On app open or feed refresh, proactively fetch fresh uploads (RSS page 0) + rotated deep playlist pages + YouTube discovery
   // within a responsive latency budget so brand-new and unseen videos appear immediately on every entry and refresh.
+  let fastOpenFromWarm = false;
   if (!trimmedQuery) {
     const cats: ContentCategory[] = [
       'pregacoes',
@@ -3678,20 +3680,19 @@ export async function getCuratedChristianShorts(options: {
         );
     const hasImmediateFeed = validReqCat
       ? !options.forceRefresh &&
-        unseenCountByCat[validReqCat] >= (validReqCat === 'escola_sabatina' ? 3 : 10)
+        unseenCountByCat[validReqCat] >= (validReqCat === 'escola_sabatina' ? 1 : 8)
       : !options.forceRefresh &&
-        totalUnseenInPool >= 24 &&
-        mainAllCats.every((c) => unseenCountByCat[c] >= (c === 'testemunhos' ? 2 : 3)) &&
+        totalUnseenInPool >= 20 &&
+        mainAllCats.every(
+          (c) => unseenCountByCat[c] >= (c === 'escola_sabatina' ? 1 : c === 'testemunhos' ? 2 : 3)
+        ) &&
         unseenPregacoesActors >= 4;
 
     let reopenAdditions: ChristianShort[] = [];
+    fastOpenFromWarm = hasImmediateFeed && !options.forceRefresh;
     const shouldAwaitReplenish =
       Boolean(options.forceRefresh) ||
-      !hasImmediateFeed ||
-      shouldCheckFreshRssNow ||
-      totalUnseenInPool < 60 ||
-      lowMainCategoryStock ||
-      lowPreacherDiversity;
+      !hasImmediateFeed;
 
     if (shouldAwaitReplenish) {
       const warmPlentyUnseen =
@@ -3722,7 +3723,13 @@ export async function getCuratedChristianShorts(options: {
       if (cachedCatalog) {
         poolItems = cachedCatalog.items;
       }
-    } else if (Date.now() - lastReopenReplenishAtMs > 4_000) {
+    } else if (
+      shouldCheckFreshRssNow ||
+      totalUnseenInPool < 80 ||
+      lowMainCategoryStock ||
+      lowPreacherDiversity ||
+      Date.now() - lastReopenReplenishAtMs > 4_000
+    ) {
       lastReopenReplenishAtMs = Date.now();
       void runReopenReplenish();
     }
@@ -3967,18 +3974,23 @@ export async function getCuratedChristianShorts(options: {
   }
 
   // Synchronously verify only uncached null-duration items (API batch or bounded watch check)
-  // so refresh stays under ~1s while still blocking premieres/cuts.
+  // while keeping warm instant app opens non-blocking and verifying in background when API is rate-limited.
   const allNullItems = leanFeedItems.filter((item) => item.durationSeconds == null);
   if (allNullItems.length > 0) {
-    const syncCheckLimit = isYoutubeApiUsable(apiKey) ? 50 : 6;
-    const verifiedNull = await filterOutUpcomingUnverifiedItems(allNullItems, {
-      maxChecks: syncCheckLimit,
-    });
-    const verifiedById = new Map(verifiedNull.map((item) => [item.id, item]));
-    const nullTargetIds = new Set(allNullItems.map((item) => item.id));
-    leanFeedItems = leanFeedItems
-      .filter((item) => !nullTargetIds.has(item.id) || verifiedById.has(item.id))
-      .map((item) => verifiedById.get(item.id) ?? item);
+    if (fastOpenFromWarm) {
+      const checkLimit = isYoutubeApiUsable(apiKey) ? 50 : 6;
+      void filterOutUpcomingUnverifiedItems(allNullItems, { maxChecks: checkLimit });
+    } else {
+      const syncCheckLimit = isYoutubeApiUsable(apiKey) ? 50 : 6;
+      const verifiedNull = await filterOutUpcomingUnverifiedItems(allNullItems, {
+        maxChecks: syncCheckLimit,
+      });
+      const verifiedById = new Map(verifiedNull.map((item) => [item.id, item]));
+      const nullTargetIds = new Set(allNullItems.map((item) => item.id));
+      leanFeedItems = leanFeedItems
+        .filter((item) => !nullTargetIds.has(item.id) || verifiedById.has(item.id))
+        .map((item) => verifiedById.get(item.id) ?? item);
+    }
   }
   return formatFilteredResponse(
     leanFeedItems,

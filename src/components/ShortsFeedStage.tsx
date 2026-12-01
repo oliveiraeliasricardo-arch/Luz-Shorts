@@ -93,8 +93,19 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   onVideoPlaybackStarted,
 }) => {
   const playerSlotRef = useRef<HTMLDivElement | null>(null);
-  const playerHostElRef = useRef<HTMLDivElement | null>(null);
-  const playerRef = useRef<YTPlayer | null>(null);
+  const playerStageWrapperRef = useRef<HTMLDivElement | null>(null);
+  const slotHostRefs = useRef<[HTMLDivElement | null, HTMLDivElement | null]>([null, null]);
+  const slotMountRefs = useRef<[HTMLDivElement | null, HTMLDivElement | null]>([null, null]);
+  const playersRef = useRef<[YTPlayer | null, YTPlayer | null]>([null, null]);
+  const slotReadyRef = useRef<[boolean, boolean]>([false, false]);
+  const slotCreatingRef = useRef<[boolean, boolean]>([false, false]);
+  const slotVideoIdsRef = useRef<[string | null, string | null]>([null, null]);
+  const slotPrimedRef = useRef<[boolean, boolean]>([false, false]);
+  const slotKickAttemptedRef = useRef<[boolean, boolean]>([false, false]);
+  const standbyFailedIdsRef = useRef<Set<string>>(new Set());
+  const activeSlotRef = useRef<0 | 1>(0);
+  const userPausedRef = useRef<boolean>(false);
+  const ytApiRef = useRef<NonNullable<typeof window.YT> | null>(null);
   const pipWindowRef = useRef<DocumentPictureInPictureWindow | null>(null);
   const pipTitleElRef = useRef<HTMLDivElement | null>(null);
   const pipPlayBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -105,8 +116,18 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   const premiereGuardTimerRef = useRef<number | null>(null);
   const errorSkipTimerRef = useRef<number | null>(null);
   const midBufferTimerRef = useRef<number | null>(null);
+  const prewarmTimerRef = useRef<number | null>(null);
   const loadStartedAtRef = useRef<number>(0);
   const hasEnteredPlayableStateRef = useRef<boolean>(false);
+  const stallTrackerRef = useRef<{
+    videoId: string;
+    sinceMs: number;
+    lastPos: number;
+    playKicked: boolean;
+    mutedKicked: boolean;
+    seekNudged: boolean;
+    reloaded: boolean;
+  } | null>(null);
   const wheelLockUntilRef = useRef<number>(0);
   const horizontalWheelLockUntilRef = useRef<number>(0);
   const touchStartXRef = useRef<number | null>(null);
@@ -241,6 +262,28 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     };
   }, []);
 
+  const getActivePlayer = useCallback((): YTPlayer | null => {
+    const slot = activeSlotRef.current;
+    return slotReadyRef.current[slot] ? playersRef.current[slot] : null;
+  }, []);
+
+  const applySlotLayerStyles = useCallback(() => {
+    const activeSlot = activeSlotRef.current;
+    const standbySlot: 0 | 1 = activeSlot === 0 ? 1 : 0;
+    const activeHost = slotHostRefs.current[activeSlot];
+    const standbyHost = slotHostRefs.current[standbySlot];
+    if (activeHost) {
+      activeHost.style.zIndex = '2';
+      activeHost.style.opacity = '1';
+      activeHost.style.backgroundColor = '#000';
+    }
+    if (standbyHost) {
+      standbyHost.style.zIndex = '1';
+      standbyHost.style.opacity = '0.01';
+      standbyHost.style.backgroundColor = '#000';
+    }
+  }, []);
+
   const resetPlaybackClock = useCallback((nextFallbackDuration = 0) => {
     isScrubbingRef.current = false;
     seekGraceRef.current = null;
@@ -253,6 +296,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     (stopPlayer = true) => {
       hasEnteredPlayableStateRef.current = false;
       hasPlayedCurrentVideoRef.current = false;
+      stallTrackerRef.current = null;
       setIsVideoVisible(false);
       setIsPlaying(false);
       setShowBufferingSpinner(true);
@@ -274,13 +318,15 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         midBufferTimerRef.current = null;
       }
       if (!stopPlayer) return;
-      const player = playerRef.current;
-      if (!player) return;
-      try {
-        player.mute();
-        player.stopVideo();
-      } catch {
-        // Ignore if player is still initializing
+      for (const slot of [0, 1] as const) {
+        const player = slotReadyRef.current[slot] ? playersRef.current[slot] : null;
+        if (!player) continue;
+        try {
+          player.mute();
+          player.pauseVideo();
+        } catch {
+          // Ignore if player is still initializing
+        }
       }
     },
     [resetPlaybackClock]
@@ -288,8 +334,8 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
 
   const playerReadyRef = useRef(playerReady);
   playerReadyRef.current = playerReady;
-  const startPlaybackOnPlayerRef = useRef<
-    ((player: YTPlayer, videoId: string, isFirstMount: boolean) => void) | null
+  const activateVideoInPoolRef = useRef<
+    ((videoId: string, YTStates?: { PLAYING: number; BUFFERING: number; CUED?: number }) => void) | null
   >(null);
 
   const jumpToSlide = useCallback(
@@ -298,30 +344,35 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       if (clamped === activeIndexRef.current) return;
 
       const isAdjacent = Math.abs(clamped - activeIndexRef.current) === 1;
-      // Avoid calling player.stopVideo() right before loadVideoById so the media pipeline stays warm
-      silenceCurrentVideoImmediately(false);
       audioUnlockedRef.current = true;
       onAudioUnlockedRef.current();
 
-      // Update active refs before synchronous loadVideoById so instant YouTube state events aren't misattributed
       const nextItem = items[clamped];
+      const standbySlot: 0 | 1 = activeSlotRef.current === 0 ? 1 : 0;
+      const hasReadyStandby = Boolean(
+        nextItem?.id &&
+        slotReadyRef.current[standbySlot] &&
+        playersRef.current[standbySlot] &&
+        slotVideoIdsRef.current[standbySlot] === nextItem.id &&
+        slotPrimedRef.current[standbySlot]
+      );
+
+      if (!hasReadyStandby) {
+        silenceCurrentVideoImmediately(false);
+      }
+
+      // Update active refs before synchronous pool activation so instant YouTube state events aren't misattributed
       activeIndexRef.current = clamped;
       if (nextItem?.id) {
         activeVideoIdRef.current = nextItem.id;
       }
 
-      // Trigger loadVideoById synchronously inside the user gesture for faster startup & instant audio unlock
-      if (
-        nextItem?.id &&
-        playerRef.current &&
-        playerReadyRef.current &&
-        currentVideoIdRef.current !== nextItem.id
-      ) {
-        startPlaybackOnPlayerRef.current?.(playerRef.current, nextItem.id, false);
+      if (nextItem?.id && playerReadyRef.current && currentVideoIdRef.current !== nextItem.id) {
+        activateVideoInPoolRef.current?.(nextItem.id, ytApiRef.current?.PlayerState);
       }
 
       if (isAdjacent) {
-        triggerSlideWindow(320);
+        triggerSlideWindow(240);
       }
       onActiveIndexChangeRef.current(clamped);
     },
@@ -342,21 +393,28 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     prevRenderedVideoIdRef.current = activeVideoId;
 
     if (videoChanged && Math.abs(delta) === 1 && !listChanged) {
-      triggerSlideWindow(340);
+      triggerSlideWindow(240);
     }
   }, [activeIndex, activeVideoId, currentFirstItemId, triggerSlideWindow]);
 
-  const startPlaybackOnPlayer = useCallback(
+  const startPlaybackOnSlot = useCallback(
     (
+      slotIdx: 0 | 1,
       player: YTPlayer,
       videoId: string,
       isFirstMount: boolean,
       YTStates?: { PLAYING: number; BUFFERING: number; CUED?: number }
     ) => {
+      activeSlotRef.current = slotIdx;
+      slotVideoIdsRef.current[slotIdx] = videoId;
+      slotPrimedRef.current[slotIdx] = false;
       currentVideoIdRef.current = videoId;
       loadStartedAtRef.current = Date.now();
+      userPausedRef.current = false;
       hasEnteredPlayableStateRef.current = false;
       hasPlayedCurrentVideoRef.current = false;
+      stallTrackerRef.current = null;
+      applySlotLayerStyles();
       setHasError(false);
       setIsVideoVisible(false);
       setShowBufferingSpinner(true);
@@ -408,16 +466,21 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
           } else if (isInitialBuffering) {
             hasEnteredPlayableStateRef.current = true;
           } else if (isInitialCued) {
-            // Only kick CUED state; UNSTARTED (-1) already auto-starts from playerVars.autoplay=1
             player.playVideo();
           }
         } else {
           player.loadVideoById({ videoId, startSeconds: 0 });
         }
 
-        // Gentle fallback ONLY if player stays stalled in UNSTARTED/CUED after initial handshake
+        // Active fallback whenever player stays stalled in UNSTARTED/CUED after initial handshake
         autoplayCheckTimerRef.current = window.setTimeout(() => {
-          if (activeVideoIdRef.current !== videoId || hasEnteredPlayableStateRef.current) return;
+          if (
+            activeVideoIdRef.current !== videoId ||
+            userPausedRef.current ||
+            hasPlayedCurrentVideoRef.current
+          ) {
+            return;
+          }
           try {
             const state = player.getPlayerState();
             const isStarted = YTStates
@@ -426,17 +489,15 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
             if (!isStarted) {
               if (!isNative && !audioUnlockedRef.current) {
                 player.mute();
-                player.playVideo();
-              } else {
-                player.playVideo();
               }
+              player.playVideo();
             } else if (shouldStartUnmuted) {
               onAudioUnlockedRef.current();
             }
           } catch {
             // Ignore transient state errors
           }
-        }, 900);
+        }, 650);
 
         // Conservative guard for genuine upcoming Premieres/streams only (never skip known-duration videos on slow networks)
         if (fallbackDurationRef.current <= 0) {
@@ -479,16 +540,143 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         // Ignore transient play errors
       }
     },
-    [resetPlaybackClock]
+    [applySlotLayerStyles, resetPlaybackClock]
   );
 
-  startPlaybackOnPlayerRef.current = startPlaybackOnPlayer;
+  const activateVideoInPool = useCallback(
+    (
+      videoId: string,
+      YTStates?: { PLAYING: number; BUFFERING: number; CUED?: number }
+    ) => {
+      const activeSlot = activeSlotRef.current;
+      const standbySlot: 0 | 1 = activeSlot === 0 ? 1 : 0;
+      const standbyPlayer = slotReadyRef.current[standbySlot] ? playersRef.current[standbySlot] : null;
+      const activePlayer = slotReadyRef.current[activeSlot] ? playersRef.current[activeSlot] : null;
 
-  // Reset video visibility & show transparent CrossSpinner whenever the active video changes
+      if (standbyPlayer && slotVideoIdsRef.current[standbySlot] === videoId) {
+        // Immediately silence & pause outgoing slot while preserving it if needed
+        if (activePlayer) {
+          slotPrimedRef.current[activeSlot] = false;
+          try {
+            activePlayer.mute();
+            activePlayer.pauseVideo();
+          } catch {
+            // Ignore
+          }
+        }
+
+        const wasPrimed = slotPrimedRef.current[standbySlot];
+        slotPrimedRef.current[standbySlot] = false;
+        activeSlotRef.current = standbySlot;
+        currentVideoIdRef.current = videoId;
+        loadStartedAtRef.current = Date.now();
+        userPausedRef.current = false;
+        stallTrackerRef.current = null;
+        applySlotLayerStyles();
+        setHasError(false);
+        resetPlaybackClock(effectiveDurationRef.current);
+
+        if (autoplayCheckTimerRef.current) {
+          window.clearTimeout(autoplayCheckTimerRef.current);
+          autoplayCheckTimerRef.current = null;
+        }
+        if (premiereGuardTimerRef.current) {
+          window.clearTimeout(premiereGuardTimerRef.current);
+          premiereGuardTimerRef.current = null;
+        }
+        if (errorSkipTimerRef.current) {
+          window.clearTimeout(errorSkipTimerRef.current);
+          errorSkipTimerRef.current = null;
+        }
+        if (midBufferTimerRef.current) {
+          window.clearTimeout(midBufferTimerRef.current);
+          midBufferTimerRef.current = null;
+        }
+
+        hasEnteredPlayableStateRef.current = wasPrimed;
+        hasPlayedCurrentVideoRef.current = wasPrimed;
+        setIsVideoVisible(wasPrimed);
+        setShowBufferingSpinner(!wasPrimed);
+
+        try {
+          const isNative = isNativeCapacitorApp();
+          const shouldStartUnmuted = audioUnlockedRef.current || isNative;
+          if (shouldStartUnmuted) {
+            standbyPlayer.unMute();
+            standbyPlayer.setVolume(100);
+          } else {
+            standbyPlayer.mute();
+          }
+
+          const liveDur = standbyPlayer.getDuration?.();
+          if (Number.isFinite(liveDur) && liveDur > 0) {
+            setDuration(liveDur);
+          }
+          const st = standbyPlayer.getPlayerState();
+          const cur = standbyPlayer.getCurrentTime?.();
+          if (typeof cur === 'number' && cur > 0.65) {
+            seekGraceRef.current = { target: 0, until: Date.now() + 450 };
+            standbyPlayer.seekTo(0, true);
+          }
+          if (st !== 1) {
+            standbyPlayer.playVideo();
+          } else {
+            setIsPlaying(true);
+            setIsVideoVisible(true);
+            setShowBufferingSpinner(false);
+            onVideoPlaybackStartedRef.current?.(videoId);
+          }
+
+          autoplayCheckTimerRef.current = window.setTimeout(() => {
+            if (activeVideoIdRef.current !== videoId || userPausedRef.current) return;
+            try {
+              const checkSt = standbyPlayer.getPlayerState();
+              if (checkSt !== 1 && checkSt !== 3) {
+                standbyPlayer.playVideo();
+              } else if (checkSt === 1) {
+                hasEnteredPlayableStateRef.current = true;
+                hasPlayedCurrentVideoRef.current = true;
+                setIsPlaying(true);
+                setIsVideoVisible(true);
+                setShowBufferingSpinner(false);
+                onVideoPlaybackStartedRef.current?.(videoId);
+              }
+            } catch {
+              // Ignore
+            }
+          }, wasPrimed ? 180 : 650);
+        } catch {
+          // Fallback to clean loadVideoById if standby handle threw
+          startPlaybackOnSlot(standbySlot, standbyPlayer, videoId, false, YTStates);
+        }
+        return;
+      }
+
+      // Mute & pause standby slot if active slot takes a non-prebuffered target
+      if (standbyPlayer) {
+        slotPrimedRef.current[standbySlot] = false;
+        try {
+          standbyPlayer.mute();
+          standbyPlayer.pauseVideo();
+        } catch {
+          // Ignore
+        }
+      }
+
+      if (activePlayer) {
+        startPlaybackOnSlot(activeSlot, activePlayer, videoId, false, YTStates);
+      }
+    },
+    [applySlotLayerStyles, resetPlaybackClock, startPlaybackOnSlot]
+  );
+
+  activateVideoInPoolRef.current = activateVideoInPool;
+
+  // Sync visual visibility & buffering spinner whenever the active video changes
   useEffect(() => {
     let alreadyPlayingThisVideo = false;
     try {
-      const p = playerRef.current;
+      const p = getActivePlayer();
       if (p && activeVideoId && currentVideoIdRef.current === activeVideoId) {
         const st = p.getPlayerState();
         const lid = p.getVideoData?.()?.video_id;
@@ -521,24 +709,28 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     }
   }, [fallbackDuration, duration]);
 
-  // Safety watchdog: never leave poster covering a playing YouTube iframe after initial load or re-buffer
+  // Safety & stall-recovery watchdog: reveals playing video immediately AND recovers stalled CUED/BUFFERING states
   useEffect(() => {
-    if (!playerReady || !activeVideoId || hasError || (isVideoVisible && !showBufferingSpinner)) {
+    if (!playerReady || !activeVideoId || hasError || (isVideoVisible && !showBufferingSpinner && isPlaying)) {
       return;
     }
     const watchdog = window.setInterval(() => {
-      const player = playerRef.current;
+      const player = getActivePlayer();
       if (!player || activeVideoIdRef.current !== activeVideoId || currentVideoIdRef.current !== activeVideoId) {
         return;
       }
       try {
         const state = player.getPlayerState();
         const loadedId = player.getVideoData?.()?.video_id;
-        const elapsed = Date.now() - loadStartedAtRef.current;
+        const now = Date.now();
+        const elapsed = now - loadStartedAtRef.current;
         const matchesActive = loadedId
           ? loadedId === activeVideoId || elapsed >= 350
           : elapsed >= 120;
-        if (state === 1 && matchesActive) {
+        if (!matchesActive) return;
+
+        if (state === 1) {
+          stallTrackerRef.current = null;
           if (midBufferTimerRef.current) {
             window.clearTimeout(midBufferTimerRef.current);
             midBufferTimerRef.current = null;
@@ -549,279 +741,579 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
           setIsVideoVisible(true);
           setShowBufferingSpinner(false);
           onVideoPlaybackStartedRef.current?.(activeVideoId);
+          return;
+        }
+
+        if (userPausedRef.current) {
+          stallTrackerRef.current = null;
+          return;
+        }
+
+        const rawPos = player.getCurrentTime?.();
+        const curPos = typeof rawPos === 'number' && Number.isFinite(rawPos) && rawPos >= 0 ? rawPos : 0;
+
+        if (
+          !stallTrackerRef.current ||
+          stallTrackerRef.current.videoId !== activeVideoId ||
+          Math.abs(curPos - stallTrackerRef.current.lastPos) > 0.2
+        ) {
+          stallTrackerRef.current = {
+            videoId: activeVideoId,
+            sinceMs: now,
+            lastPos: curPos,
+            playKicked: false,
+            mutedKicked: false,
+            seekNudged: false,
+            reloaded: false,
+          };
+          return;
+        }
+
+        const tracker = stallTrackerRef.current;
+        const stalledMs = now - tracker.sinceMs;
+
+        if (state === 5 || state === -1 || state === 2) {
+          if (stalledMs >= 450 && !tracker.playKicked) {
+            tracker.playKicked = true;
+            player.playVideo();
+          } else if (stalledMs >= 1250 && !tracker.mutedKicked) {
+            tracker.mutedKicked = true;
+            player.mute();
+            player.playVideo();
+          }
+        } else if (state === 3) {
+          if (stalledMs >= 1200) {
+            const standbySlot: 0 | 1 = activeSlotRef.current === 0 ? 1 : 0;
+            const standbyPlayer = slotReadyRef.current[standbySlot] ? playersRef.current[standbySlot] : null;
+            if (standbyPlayer) {
+              try {
+                standbyPlayer.pauseVideo();
+              } catch {
+                // Ignore
+              }
+            }
+          }
+          if (stalledMs >= 3600 && !tracker.seekNudged) {
+            tracker.seekNudged = true;
+            player.seekTo(Math.max(0, curPos), true);
+            player.playVideo();
+          } else if (stalledMs >= 7200 && !tracker.reloaded && !hasPlayedCurrentVideoRef.current) {
+            tracker.reloaded = true;
+            player.loadVideoById({ videoId: activeVideoId, startSeconds: Math.max(0, curPos) });
+          }
         }
       } catch {
         // Ignore transient state errors
       }
-    }, 100);
+    }, 150);
     return () => window.clearInterval(watchdog);
-  }, [playerReady, activeVideoId, hasError, isVideoVisible, showBufferingSpinner]);
+  }, [playerReady, activeVideoId, hasError, isVideoVisible, showBufferingSpinner, isPlaying, getActivePlayer]);
 
-  // Pre-decode thumbnails for adjacent slides only AFTER the current video starts playing so network isn't congested
+  const ensureSlotCreated = useCallback(
+    (
+      slotIdx: 0 | 1,
+      YT: NonNullable<typeof window.YT>,
+      initialVid: string,
+      cancelledCheck: () => boolean
+    ) => {
+      const mountNode = slotMountRefs.current[slotIdx];
+      if (!mountNode || slotCreatingRef.current[slotIdx] || playersRef.current[slotIdx]) {
+        return;
+      }
+      slotCreatingRef.current[slotIdx] = true;
+      slotVideoIdsRef.current[slotIdx] = initialVid;
+      slotPrimedRef.current[slotIdx] = false;
+      slotKickAttemptedRef.current[slotIdx] = false;
+
+      const startMuted = slotIdx === 1 || (!isNativeCapacitorApp() && !audioUnlockedRef.current);
+
+      const player = new YT.Player(mountNode, {
+        videoId: initialVid,
+        width: '100%',
+        height: '100%',
+        playerVars: {
+          autoplay: 1,
+          controls: 0,
+          disablekb: 1,
+          enablejsapi: 1,
+          cc_load_policy: 0,
+          fs: 0,
+          iv_load_policy: 3,
+          modestbranding: 1,
+          playsinline: 1,
+          rel: 0,
+          hl: 'pt',
+          mute: startMuted ? 1 : 0,
+          origin: window.location.origin,
+        },
+        events: {
+          onReady: (event) => {
+            if (cancelledCheck()) {
+              try {
+                event.target.destroy();
+              } catch {
+                // Ignore
+              }
+              return;
+            }
+            playersRef.current[slotIdx] = event.target;
+            slotReadyRef.current[slotIdx] = true;
+
+            if (slotIdx === 0) {
+              setPlayerReady(true);
+            }
+
+            if (slotIdx !== activeSlotRef.current) {
+              // Standby slot initialized: ALWAYS mute and silently pre-buffer its assigned video
+              try {
+                event.target.mute();
+              } catch {
+                // Ignore
+              }
+              const assignedId = slotVideoIdsRef.current[slotIdx];
+              if (assignedId && assignedId !== initialVid) {
+                try {
+                  event.target.loadVideoById({ videoId: assignedId, startSeconds: 0 });
+                } catch {
+                  // Ignore
+                }
+              } else if (assignedId) {
+                try {
+                  const st = event.target.getPlayerState();
+                  if (st === YT.PlayerState.PLAYING) {
+                    slotPrimedRef.current[slotIdx] = true;
+                    event.target.pauseVideo();
+                  } else if (st === YT.PlayerState.CUED || st === -1) {
+                    event.target.playVideo();
+                  }
+                } catch {
+                  // Ignore
+                }
+              }
+              return;
+            }
+
+            const targetId = activeVideoIdRef.current || initialVid;
+            const isSameAsInitial = targetId === initialVid;
+            startPlaybackOnSlot(slotIdx, event.target, targetId, isSameAsInitial, YT.PlayerState);
+          },
+          onStateChange: (event) => {
+            if (cancelledCheck()) return;
+
+            if (slotIdx !== activeSlotRef.current) {
+              // IRONCLAD STANDBY ISOLATION: mute always, prime at ~0:00 on first decoded PLAYING frame, never touch active UI
+              try {
+                event.target.mute();
+              } catch {
+                // Ignore
+              }
+              let standbyLoadedId: string | undefined;
+              try {
+                standbyLoadedId = event.target.getVideoData?.()?.video_id;
+              } catch {
+                standbyLoadedId = undefined;
+              }
+              const expectedStandbyId = slotVideoIdsRef.current[slotIdx];
+              if (
+                expectedStandbyId &&
+                (!standbyLoadedId || standbyLoadedId === expectedStandbyId) &&
+                event.data === YT.PlayerState.PLAYING
+              ) {
+                slotPrimedRef.current[slotIdx] = true;
+                try {
+                  event.target.mute();
+                  event.target.pauseVideo();
+                  const cur = event.target.getCurrentTime?.();
+                  if (typeof cur === 'number' && cur > 0.65) {
+                    event.target.seekTo(0, true);
+                  }
+                } catch {
+                  // Ignore
+                }
+              } else if (
+                expectedStandbyId &&
+                (!standbyLoadedId || standbyLoadedId === expectedStandbyId) &&
+                event.data === YT.PlayerState.CUED &&
+                !slotKickAttemptedRef.current[slotIdx]
+              ) {
+                slotKickAttemptedRef.current[slotIdx] = true;
+                try {
+                  event.target.mute();
+                  event.target.playVideo();
+                } catch {
+                  // Ignore
+                }
+              }
+              return;
+            }
+
+            let loadedVideoId: string | undefined;
+            try {
+              loadedVideoId = event.target.getVideoData?.()?.video_id;
+            } catch {
+              loadedVideoId = undefined;
+            }
+            const isExplicitMismatch = Boolean(
+              loadedVideoId &&
+              activeVideoIdRef.current &&
+              loadedVideoId !== activeVideoIdRef.current
+            );
+            const isWithinSwitchGrace = Date.now() - loadStartedAtRef.current < 260;
+            if (
+              isExplicitMismatch &&
+              (isWithinSwitchGrace ||
+                event.data === YT.PlayerState.ENDED ||
+                event.data === YT.PlayerState.PAUSED)
+            ) {
+              return;
+            }
+
+            // Ignore brief stale PAUSED event right when promoting a pre-buffered standby slot
+            if (
+              event.data === YT.PlayerState.PAUSED &&
+              !userPausedRef.current &&
+              Date.now() - loadStartedAtRef.current < 220
+            ) {
+              return;
+            }
+
+            try {
+              const liveDuration = event.target.getDuration();
+              if (Number.isFinite(liveDuration) && liveDuration > 0) {
+                setDuration(liveDuration);
+              }
+              const liveCurrent = event.target.getCurrentTime();
+              if (
+                !isScrubbingRef.current &&
+                Number.isFinite(liveCurrent) &&
+                liveCurrent >= 0
+              ) {
+                const grace = seekGraceRef.current;
+                if (
+                  !grace ||
+                  Date.now() > grace.until ||
+                  Math.abs(liveCurrent - grace.target) <= 1.5
+                ) {
+                  seekGraceRef.current = null;
+                  setCurrentTime(liveCurrent);
+                }
+              }
+            } catch {
+              // Ignore transient metadata reads
+            }
+
+            if (event.data === YT.PlayerState.BUFFERING) {
+              hasEnteredPlayableStateRef.current = true;
+              // Yield bandwidth immediately from standby slot so the active video gets 100% throughput
+              const standbySlot: 0 | 1 = activeSlotRef.current === 0 ? 1 : 0;
+              const standbyPlayer = slotReadyRef.current[standbySlot] ? playersRef.current[standbySlot] : null;
+              if (standbyPlayer) {
+                try {
+                  standbyPlayer.pauseVideo();
+                } catch {
+                  // Ignore
+                }
+              }
+              if (premiereGuardTimerRef.current) {
+                window.clearTimeout(premiereGuardTimerRef.current);
+                premiereGuardTimerRef.current = null;
+              }
+              if (midBufferTimerRef.current) {
+                window.clearTimeout(midBufferTimerRef.current);
+                midBufferTimerRef.current = null;
+              }
+              if (!hasPlayedCurrentVideoRef.current) {
+                setShowBufferingSpinner(true);
+                setIsVideoVisible(false);
+              } else {
+                const stallingVideoId = activeVideoIdRef.current;
+                midBufferTimerRef.current = window.setTimeout(() => {
+                  midBufferTimerRef.current = null;
+                  if (cancelledCheck() || activeVideoIdRef.current !== stallingVideoId) return;
+                  setShowBufferingSpinner(true);
+                }, 420);
+              }
+            } else if (event.data === YT.PlayerState.PLAYING) {
+              hasEnteredPlayableStateRef.current = true;
+              hasPlayedCurrentVideoRef.current = true;
+              userPausedRef.current = false;
+              stallTrackerRef.current = null;
+              if (premiereGuardTimerRef.current) {
+                window.clearTimeout(premiereGuardTimerRef.current);
+                premiereGuardTimerRef.current = null;
+              }
+              if (midBufferTimerRef.current) {
+                window.clearTimeout(midBufferTimerRef.current);
+                midBufferTimerRef.current = null;
+              }
+              setIsPlaying(true);
+              setIsVideoVisible(true);
+              setShowBufferingSpinner(false);
+              const playingId = activeVideoIdRef.current || currentVideoIdRef.current;
+              if (playingId) {
+                onVideoPlaybackStartedRef.current?.(playingId);
+              }
+              if (audioUnlockedRef.current || isNativeCapacitorApp()) {
+                try {
+                  if (event.target.isMuted?.()) {
+                    event.target.unMute();
+                    event.target.setVolume(100);
+                  }
+                } catch {
+                  // Ignore
+                }
+              }
+            } else if (
+              event.data === YT.PlayerState.PAUSED ||
+              event.data === YT.PlayerState.CUED
+            ) {
+              if (midBufferTimerRef.current) {
+                window.clearTimeout(midBufferTimerRef.current);
+                midBufferTimerRef.current = null;
+              }
+              setIsPlaying(false);
+              if (event.data === YT.PlayerState.PAUSED) {
+                setShowBufferingSpinner(false);
+              } else if (
+                event.data === YT.PlayerState.CUED &&
+                !userPausedRef.current &&
+                !hasPlayedCurrentVideoRef.current
+              ) {
+                try {
+                  if (!isNativeCapacitorApp() && !audioUnlockedRef.current) {
+                    event.target.mute();
+                  }
+                  event.target.playVideo();
+                } catch {
+                  // Ignore
+                }
+              }
+            } else if (event.data === YT.PlayerState.ENDED) {
+              if (midBufferTimerRef.current) {
+                window.clearTimeout(midBufferTimerRef.current);
+                midBufferTimerRef.current = null;
+              }
+              if (Date.now() - loadStartedAtRef.current < 1000) {
+                return;
+              }
+              setShowBufferingSpinner(false);
+              if (effectiveDurationRef.current > 0) {
+                setCurrentTime(effectiveDurationRef.current);
+              }
+              if (autoAdvanceRef.current) {
+                onEndedRef.current();
+              } else {
+                seekGraceRef.current = { target: 0, until: Date.now() + 500 };
+                setCurrentTime(0);
+                event.target.seekTo(0, true);
+                event.target.playVideo();
+              }
+            }
+          },
+          onError: (event) => {
+            if (cancelledCheck()) return;
+            if (slotIdx !== activeSlotRef.current) {
+              const failedStandbyId = slotVideoIdsRef.current[slotIdx];
+              if (failedStandbyId) {
+                standbyFailedIdsRef.current.add(failedStandbyId);
+              }
+              slotPrimedRef.current[slotIdx] = false;
+              return;
+            }
+            let loadedVideoId: string | undefined;
+            try {
+              loadedVideoId = event.target.getVideoData?.()?.video_id;
+            } catch {
+              loadedVideoId = undefined;
+            }
+            if (
+              loadedVideoId &&
+              activeVideoIdRef.current &&
+              loadedVideoId !== activeVideoIdRef.current
+            ) {
+              return;
+            }
+            if (midBufferTimerRef.current) {
+              window.clearTimeout(midBufferTimerRef.current);
+              midBufferTimerRef.current = null;
+            }
+            setIsVideoVisible(false);
+            setShowBufferingSpinner(false);
+            setHasError(true);
+            if (premiereGuardTimerRef.current) {
+              window.clearTimeout(premiereGuardTimerRef.current);
+              premiereGuardTimerRef.current = null;
+            }
+            const erroredId = activeVideoIdRef.current;
+            const online =
+              typeof navigator === 'undefined' || navigator.onLine !== false;
+            if (erroredId && online && itemsLengthRef.current > 1) {
+              if (errorSkipTimerRef.current) {
+                window.clearTimeout(errorSkipTimerRef.current);
+              }
+              errorSkipTimerRef.current = window.setTimeout(() => {
+                errorSkipTimerRef.current = null;
+                if (cancelledCheck() || activeVideoIdRef.current !== erroredId) return;
+                if (onUnplayableVideoRef.current) {
+                  onUnplayableVideoRef.current(erroredId);
+                } else {
+                  onEndedRef.current();
+                }
+              }, 1100);
+            }
+          },
+        },
+      });
+
+      playersRef.current[slotIdx] = player;
+    },
+    [startPlaybackOnSlot]
+  );
+
+  // Pre-decode thumbnails & silently pre-buffer the next video ONLY AFTER the current video is playing smoothly
+  const nextPrewarmVideoId =
+    activeIndex >= 0 && activeIndex + 1 < items.length
+      ? items[activeIndex + 1]?.id ?? null
+      : null;
+
   useEffect(() => {
-    if (typeof Image === 'undefined' || items.length <= 1 || !isVideoVisible || showBufferingSpinner) {
+    if (prewarmTimerRef.current) {
+      window.clearTimeout(prewarmTimerRef.current);
+      prewarmTimerRef.current = null;
+    }
+    if (!playerReady || !activeVideoId || hasError || !isVideoVisible || showBufferingSpinner) {
       return;
     }
-    const candidates = [items[activeIndex + 1], items[activeIndex + 2], items[activeIndex - 1]];
-    for (const candidate of candidates) {
-      if (!candidate?.thumbnailUrl) continue;
-      const img = new Image();
-      img.referrerPolicy = 'no-referrer';
-      img.src = candidate.thumbnailUrl;
-    }
-  }, [activeIndex, items, isVideoVisible, showBufferingSpinner]);
 
-  // Boot ONE single persistent YouTube IFrame Player once inside an imperative host container
-  // so it can move seamlessly into a Document Picture-in-Picture window without reloading.
+    if (typeof Image !== 'undefined' && items.length > 1) {
+      const candidates = [items[activeIndex + 1], items[activeIndex + 2], items[activeIndex - 1]];
+      for (const candidate of candidates) {
+        if (!candidate?.thumbnailUrl) continue;
+        const img = new Image();
+        img.referrerPolicy = 'no-referrer';
+        img.src = candidate.thumbnailUrl;
+      }
+    }
+
+    if (
+      !nextPrewarmVideoId ||
+      nextPrewarmVideoId === activeVideoId ||
+      standbyFailedIdsRef.current.has(nextPrewarmVideoId)
+    ) {
+      return;
+    }
+
+    const navConn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+    if (navConn?.saveData) {
+      return;
+    }
+
+    prewarmTimerRef.current = window.setTimeout(() => {
+      prewarmTimerRef.current = null;
+      const YT = ytApiRef.current;
+      if (!YT || !activeVideoIdRef.current || activeVideoIdRef.current === nextPrewarmVideoId) {
+        return;
+      }
+
+      const standbySlot: 0 | 1 = activeSlotRef.current === 0 ? 1 : 0;
+      if (!playersRef.current[standbySlot] && !slotCreatingRef.current[standbySlot]) {
+        ensureSlotCreated(standbySlot, YT, nextPrewarmVideoId, () => !playerStageWrapperRef.current);
+        return;
+      }
+
+      const standbyPlayer = slotReadyRef.current[standbySlot]
+        ? playersRef.current[standbySlot]
+        : null;
+      if (!standbyPlayer) {
+        // Standby slot still initializing; update target ID so its onReady loads it right away
+        slotVideoIdsRef.current[standbySlot] = nextPrewarmVideoId;
+        slotPrimedRef.current[standbySlot] = false;
+        return;
+      }
+
+      if (slotVideoIdsRef.current[standbySlot] === nextPrewarmVideoId) {
+        return;
+      }
+
+      slotVideoIdsRef.current[standbySlot] = nextPrewarmVideoId;
+      slotPrimedRef.current[standbySlot] = false;
+      slotKickAttemptedRef.current[standbySlot] = false;
+      try {
+        standbyPlayer.mute();
+        standbyPlayer.loadVideoById({ videoId: nextPrewarmVideoId, startSeconds: 0 });
+      } catch {
+        // Ignore transient standby pre-buffer errors
+      }
+    }, 1100);
+
+    return () => {
+      if (prewarmTimerRef.current) {
+        window.clearTimeout(prewarmTimerRef.current);
+        prewarmTimerRef.current = null;
+      }
+    };
+  }, [
+    playerReady,
+    activeVideoId,
+    activeIndex,
+    items,
+    nextPrewarmVideoId,
+    hasError,
+    isVideoVisible,
+    showBufferingSpinner,
+    ensureSlotCreated,
+  ]);
+
+  // Boot persistent dual-slot YouTube IFrame Player pool once inside an imperative container
+  // so neither slot reloads on slide changes and Doc PiP moves the wrapper cleanly without reparenting iframes.
   useEffect(() => {
     if (!playerSlotRef.current || !activeVideoId) return;
 
     let cancelled = false;
     const initialVideoId = activeVideoId;
-    const hostEl = document.createElement('div');
-    hostEl.className = 'w-full h-full';
-    hostEl.style.width = '100%';
-    hostEl.style.height = '100%';
 
-    const mountNode = document.createElement('div');
-    mountNode.className = 'w-full h-full';
-    mountNode.style.width = '100%';
-    mountNode.style.height = '100%';
-    hostEl.appendChild(mountNode);
+    const wrapperEl = document.createElement('div');
+    wrapperEl.className = 'relative w-full h-full bg-black';
+    wrapperEl.style.position = 'relative';
+    wrapperEl.style.width = '100%';
+    wrapperEl.style.height = '100%';
+    wrapperEl.style.backgroundColor = '#000';
+
+    const makeSlotDom = () => {
+      const hostEl = document.createElement('div');
+      hostEl.className = 'absolute inset-0 w-full h-full';
+      hostEl.style.position = 'absolute';
+      hostEl.style.inset = '0';
+      hostEl.style.width = '100%';
+      hostEl.style.height = '100%';
+      hostEl.style.pointerEvents = 'none';
+      hostEl.style.backgroundColor = '#000';
+
+      const mountNode = document.createElement('div');
+      mountNode.className = 'w-full h-full';
+      mountNode.style.width = '100%';
+      mountNode.style.height = '100%';
+      hostEl.appendChild(mountNode);
+      wrapperEl.appendChild(hostEl);
+      return { hostEl, mountNode };
+    };
+
+    const s0 = makeSlotDom();
+    const s1 = makeSlotDom();
+    slotHostRefs.current = [s0.hostEl, s1.hostEl];
+    slotMountRefs.current = [s0.mountNode, s1.mountNode];
+    activeSlotRef.current = 0;
+    applySlotLayerStyles();
 
     playerSlotRef.current.innerHTML = '';
-    playerSlotRef.current.appendChild(hostEl);
-    playerHostElRef.current = hostEl;
+    playerSlotRef.current.appendChild(wrapperEl);
+    playerStageWrapperRef.current = wrapperEl;
 
     loadYouTubeIframeApi()
       .then((YT) => {
-        if (cancelled || !playerHostElRef.current) return;
-
-        const player = new YT.Player(mountNode, {
-          videoId: initialVideoId,
-          width: '100%',
-          height: '100%',
-          playerVars: {
-            autoplay: 1,
-            controls: 0,
-            disablekb: 1,
-            enablejsapi: 1,
-            cc_load_policy: 0,
-            fs: 0,
-            iv_load_policy: 3,
-            modestbranding: 1,
-            playsinline: 1,
-            rel: 0,
-            hl: 'pt',
-            mute: isNativeCapacitorApp() || audioUnlockedRef.current ? 0 : 1,
-            origin: window.location.origin,
-          },
-          events: {
-            onReady: (event) => {
-              if (cancelled) {
-                try {
-                  event.target.destroy();
-                } catch {
-                  // Ignore
-                }
-                return;
-              }
-              playerRef.current = event.target;
-              setPlayerReady(true);
-
-              const targetId = activeVideoIdRef.current || initialVideoId;
-              const isSameAsInitial = targetId === initialVideoId;
-              startPlaybackOnPlayer(
-                event.target,
-                targetId,
-                isSameAsInitial,
-                YT.PlayerState
-              );
-            },
-            onStateChange: (event) => {
-              if (cancelled) return;
-              let loadedVideoId: string | undefined;
-              try {
-                loadedVideoId = event.target.getVideoData?.()?.video_id;
-              } catch {
-                loadedVideoId = undefined;
-              }
-              const isExplicitMismatch = Boolean(
-                loadedVideoId &&
-                activeVideoIdRef.current &&
-                loadedVideoId !== activeVideoIdRef.current
-              );
-              const isWithinSwitchGrace = Date.now() - loadStartedAtRef.current < 260;
-              if (
-                isExplicitMismatch &&
-                (isWithinSwitchGrace ||
-                  event.data === YT.PlayerState.ENDED ||
-                  event.data === YT.PlayerState.PAUSED)
-              ) {
-                // Ignore stale outgoing events right during a video switch, but never drop live PLAYING after switch settles
-                return;
-              }
-
-              try {
-                const liveDuration = event.target.getDuration();
-                if (Number.isFinite(liveDuration) && liveDuration > 0) {
-                  hasEnteredPlayableStateRef.current = true;
-                  setDuration(liveDuration);
-                }
-                const liveCurrent = event.target.getCurrentTime();
-                if (
-                  !isScrubbingRef.current &&
-                  Number.isFinite(liveCurrent) &&
-                  liveCurrent >= 0
-                ) {
-                  const grace = seekGraceRef.current;
-                  if (
-                    !grace ||
-                    Date.now() > grace.until ||
-                    Math.abs(liveCurrent - grace.target) <= 1.5
-                  ) {
-                    seekGraceRef.current = null;
-                    setCurrentTime(liveCurrent);
-                  }
-                }
-              } catch {
-                // Ignore transient metadata reads
-              }
-
-              if (event.data === YT.PlayerState.BUFFERING) {
-                hasEnteredPlayableStateRef.current = true;
-                if (premiereGuardTimerRef.current) {
-                  window.clearTimeout(premiereGuardTimerRef.current);
-                  premiereGuardTimerRef.current = null;
-                }
-                if (midBufferTimerRef.current) {
-                  window.clearTimeout(midBufferTimerRef.current);
-                  midBufferTimerRef.current = null;
-                }
-                if (!hasPlayedCurrentVideoRef.current) {
-                  setShowBufferingSpinner(true);
-                  setIsVideoVisible(false);
-                } else {
-                  // Debounce mid-playback micro-buffers (e.g. YouTube ABR quality ramp) so playback feels seamless
-                  const stallingVideoId = activeVideoIdRef.current;
-                  midBufferTimerRef.current = window.setTimeout(() => {
-                    midBufferTimerRef.current = null;
-                    if (cancelled || activeVideoIdRef.current !== stallingVideoId) return;
-                    setShowBufferingSpinner(true);
-                  }, 360);
-                }
-              } else if (event.data === YT.PlayerState.PLAYING) {
-                hasEnteredPlayableStateRef.current = true;
-                hasPlayedCurrentVideoRef.current = true;
-                if (premiereGuardTimerRef.current) {
-                  window.clearTimeout(premiereGuardTimerRef.current);
-                  premiereGuardTimerRef.current = null;
-                }
-                if (midBufferTimerRef.current) {
-                  window.clearTimeout(midBufferTimerRef.current);
-                  midBufferTimerRef.current = null;
-                }
-                setIsPlaying(true);
-                setIsVideoVisible(true);
-                setShowBufferingSpinner(false);
-                const playingId = activeVideoIdRef.current || currentVideoIdRef.current;
-                if (playingId) {
-                  onVideoPlaybackStartedRef.current?.(playingId);
-                }
-                if (audioUnlockedRef.current || isNativeCapacitorApp()) {
-                  try {
-                    if (event.target.isMuted?.()) {
-                      event.target.unMute();
-                      event.target.setVolume(100);
-                    }
-                  } catch {
-                    // Ignore
-                  }
-                }
-              } else if (
-                event.data === YT.PlayerState.PAUSED ||
-                event.data === YT.PlayerState.CUED
-              ) {
-                if (midBufferTimerRef.current) {
-                  window.clearTimeout(midBufferTimerRef.current);
-                  midBufferTimerRef.current = null;
-                }
-                setIsPlaying(false);
-                if (event.data === YT.PlayerState.PAUSED) {
-                  setShowBufferingSpinner(false);
-                }
-              } else if (event.data === YT.PlayerState.ENDED) {
-                if (midBufferTimerRef.current) {
-                  window.clearTimeout(midBufferTimerRef.current);
-                  midBufferTimerRef.current = null;
-                }
-                // Guard against leaked ENDED events right during a video switch
-                if (Date.now() - loadStartedAtRef.current < 1000) {
-                  return;
-                }
-                setShowBufferingSpinner(false);
-                if (effectiveDurationRef.current > 0) {
-                  setCurrentTime(effectiveDurationRef.current);
-                }
-                if (autoAdvanceRef.current) {
-                  onEndedRef.current();
-                } else {
-                  seekGraceRef.current = { target: 0, until: Date.now() + 500 };
-                  setCurrentTime(0);
-                  event.target.seekTo(0, true);
-                  event.target.playVideo();
-                }
-              }
-            },
-            onError: (event) => {
-              if (!cancelled) {
-                let loadedVideoId: string | undefined;
-                try {
-                  loadedVideoId = event.target.getVideoData?.()?.video_id;
-                } catch {
-                  loadedVideoId = undefined;
-                }
-                if (
-                  loadedVideoId &&
-                  activeVideoIdRef.current &&
-                  loadedVideoId !== activeVideoIdRef.current
-                ) {
-                  return;
-                }
-                if (midBufferTimerRef.current) {
-                  window.clearTimeout(midBufferTimerRef.current);
-                  midBufferTimerRef.current = null;
-                }
-                setIsVideoVisible(false);
-                setShowBufferingSpinner(false);
-                setHasError(true);
-                if (premiereGuardTimerRef.current) {
-                  window.clearTimeout(premiereGuardTimerRef.current);
-                  premiereGuardTimerRef.current = null;
-                }
-                const erroredId = activeVideoIdRef.current;
-                const online =
-                  typeof navigator === 'undefined' || navigator.onLine !== false;
-                if (erroredId && online && itemsLengthRef.current > 1) {
-                  if (errorSkipTimerRef.current) {
-                    window.clearTimeout(errorSkipTimerRef.current);
-                  }
-                  errorSkipTimerRef.current = window.setTimeout(() => {
-                    errorSkipTimerRef.current = null;
-                    if (cancelled || activeVideoIdRef.current !== erroredId) return;
-                    if (onUnplayableVideoRef.current) {
-                      onUnplayableVideoRef.current(erroredId);
-                    } else {
-                      onEndedRef.current();
-                    }
-                  }, 1100);
-                }
-              }
-            },
-          },
-        });
-
-        playerRef.current = player;
+        if (cancelled || !playerStageWrapperRef.current) return;
+        ytApiRef.current = YT;
+        ensureSlotCreated(0, YT, initialVideoId, () => cancelled);
       })
       .catch(() => {
         if (!cancelled) setHasError(true);
@@ -845,6 +1337,10 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         window.clearTimeout(midBufferTimerRef.current);
         midBufferTimerRef.current = null;
       }
+      if (prewarmTimerRef.current) {
+        window.clearTimeout(prewarmTimerRef.current);
+        prewarmTimerRef.current = null;
+      }
       if (pipWindowRef.current) {
         try {
           pipWindowRef.current.close();
@@ -853,18 +1349,28 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         }
         pipWindowRef.current = null;
       }
-      if (playerRef.current) {
-        try {
-          playerRef.current.stopVideo();
-          playerRef.current.destroy();
-        } catch {
-          // Ignore cleanup
+      for (const slot of [0, 1] as const) {
+        const p = playersRef.current[slot];
+        if (p) {
+          try {
+            p.stopVideo();
+            p.destroy();
+          } catch {
+            // Ignore cleanup
+          }
+          playersRef.current[slot] = null;
         }
-        playerRef.current = null;
+        slotReadyRef.current[slot] = false;
+        slotCreatingRef.current[slot] = false;
+        slotVideoIdsRef.current[slot] = null;
+        slotPrimedRef.current[slot] = false;
+        slotKickAttemptedRef.current[slot] = false;
       }
-      if (playerHostElRef.current) {
-        playerHostElRef.current.remove();
-        playerHostElRef.current = null;
+      slotHostRefs.current = [null, null];
+      slotMountRefs.current = [null, null];
+      if (playerStageWrapperRef.current) {
+        playerStageWrapperRef.current.remove();
+        playerStageWrapperRef.current = null;
       }
       if (playerSlotRef.current) {
         playerSlotRef.current.innerHTML = '';
@@ -876,19 +1382,19 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       setIsDocPipActive(false);
       resetPlaybackClock(0);
     };
-    // Mount single persistent player once and reuse via loadVideoById
+    // Mount dual persistent player pool once and reuse across slides
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [Boolean(activeVideoId)]);
 
-  // Switch videos instantaneously via loadVideoById whenever activeVideoId changes
+  // Switch videos (promoting standby slot when pre-buffered, otherwise loading cleanly) on external activeVideoId change
   useEffect(() => {
-    if (!playerReady || !playerRef.current || !activeVideoId) {
+    if (!playerReady || !activeVideoId) {
       return;
     }
     if (currentVideoIdRef.current !== activeVideoId) {
-      startPlaybackOnPlayer(playerRef.current, activeVideoId, false);
+      activateVideoInPool(activeVideoId, ytApiRef.current?.PlayerState);
     }
-  }, [activeVideoId, playerReady, startPlaybackOnPlayer]);
+  }, [activeVideoId, playerReady, activateVideoInPool]);
 
   // Keep native container scrollTop at 0 since vertical slides are animated via CSS translate3d
   useEffect(() => {
@@ -1314,23 +1820,24 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     };
   }, [feedRef, jumpToSlide, silenceCurrentVideoImmediately, triggerSlideWindow]);
 
-  // Unmute automatically on first user gesture anywhere
+  // Unmute active slot automatically on first user gesture anywhere (never unmute standby slot)
   useEffect(() => {
-    if (!audioUnlocked || !playerReady || !playerRef.current) return;
+    const activePlayer = getActivePlayer();
+    if (!audioUnlocked || !playerReady || !activePlayer) return;
     try {
-      playerRef.current.unMute();
-      playerRef.current.setVolume(100);
+      activePlayer.unMute();
+      activePlayer.setVolume(100);
     } catch {
       // Ignore
     }
-  }, [audioUnlocked, playerReady]);
+  }, [audioUnlocked, playerReady, getActivePlayer]);
 
   // Lightweight 250ms progress polling (CSS transition interpolates smoothly between ticks)
   useEffect(() => {
     if (!playerReady || !isPlaying) return;
     const interval = window.setInterval(() => {
       if (isScrubbingRef.current) return;
-      const player = playerRef.current;
+      const player = getActivePlayer();
       if (!player) return;
       try {
         const liveDuration = player.getDuration();
@@ -1357,11 +1864,11 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       }
     }, 250);
     return () => window.clearInterval(interval);
-  }, [playerReady, isPlaying]);
+  }, [playerReady, isPlaying, getActivePlayer]);
 
   const seekToSeconds = useCallback(
     (nextSeconds: number) => {
-      const player = playerRef.current;
+      const player = getActivePlayer();
       const total = effectiveDurationRef.current;
       if (!player || !playerReady || total <= 0) return;
 
@@ -1378,7 +1885,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         // Ignore transient seek errors
       }
     },
-    [playerReady]
+    [playerReady, getActivePlayer]
   );
 
   // Keyboard Left/Right (-10s / +10s) seeking when not typing inside inputs or modals
@@ -1487,7 +1994,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   const handleTogglePlayPause = () => {
     const wasLocked = !audioUnlockedRef.current;
     onAudioUnlocked();
-    const player = playerRef.current;
+    const player = getActivePlayer();
     if (!player || !playerReady) return;
     try {
       const wasMuted =
@@ -1500,9 +2007,11 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         return;
       }
       if (isPlaying) {
+        userPausedRef.current = true;
         player.pauseVideo();
         setFeedbackState('pause');
       } else {
+        userPausedRef.current = false;
         player.playVideo();
         setFeedbackState('play');
       }
@@ -1547,11 +2056,11 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   }, []);
 
   const restoreHostFromDocPip = useCallback(() => {
-    const hostEl = playerHostElRef.current;
+    const wrapperEl = playerStageWrapperRef.current;
     const slotEl = playerSlotRef.current;
-    if (hostEl && slotEl && hostEl.parentElement !== slotEl) {
+    if (wrapperEl && slotEl && wrapperEl.parentElement !== slotEl) {
       slotEl.innerHTML = '';
-      slotEl.appendChild(hostEl);
+      slotEl.appendChild(wrapperEl);
     }
     pipTitleElRef.current = null;
     pipPlayBtnRef.current = null;
@@ -1581,9 +2090,9 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       closeDocumentPip();
       return;
     }
-    const hostEl = playerHostElRef.current;
+    const wrapperEl = playerStageWrapperRef.current;
     const pipApi = window.documentPictureInPicture;
-    if (!hostEl || !pipApi?.requestWindow) return;
+    if (!wrapperEl || !pipApi?.requestWindow) return;
 
     try {
       const pipWin = await pipApi.requestWindow({
@@ -1601,7 +2110,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       const stage = doc.createElement('div');
       stage.style.cssText =
         'position:relative;flex:1;min-height:0;width:100%;background:#000;overflow:hidden;';
-      stage.appendChild(hostEl);
+      stage.appendChild(wrapperEl);
 
       const footer = doc.createElement('div');
       footer.style.cssText =
@@ -1715,9 +2224,10 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     };
 
     safeSetHandler('play', () => {
-      const player = playerRef.current;
+      const player = getActivePlayer();
       if (!player) return;
       try {
+        userPausedRef.current = false;
         player.unMute();
         player.playVideo();
       } catch {
@@ -1726,7 +2236,8 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     });
     safeSetHandler('pause', () => {
       try {
-        playerRef.current?.pauseVideo();
+        userPausedRef.current = true;
+        getActivePlayer()?.pauseVideo();
       } catch {
         // Ignore
       }
@@ -1752,7 +2263,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       safeSetHandler('nexttrack', null);
       safeSetHandler('enterpictureinpicture', null);
     };
-  }, [activeShort, isPlaying, openDocumentPip]);
+  }, [activeShort, isPlaying, openDocumentPip, getActivePlayer]);
 
   // Follow native Android PiP transitions: keep video playing on PiP entry & pause cleanly if PiP is dismissed
   const isPlayingRef = useRef(isPlaying);
@@ -1760,7 +2271,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
 
   useEffect(() => {
     const handlePipResume = () => {
-      const player = playerRef.current;
+      const player = getActivePlayer();
       if (!player || hasErrorRef.current) return;
       try {
         const state = player.getPlayerState();
@@ -1775,14 +2286,16 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     };
 
     const handleAppStopped = () => {
-      const player = playerRef.current;
-      if (!player) return;
-      try {
-        if (isPlayingRef.current) {
-          player.pauseVideo();
+      for (const slot of [0, 1] as const) {
+        const player = slotReadyRef.current[slot] ? playersRef.current[slot] : null;
+        if (!player) continue;
+        try {
+          if (slot !== activeSlotRef.current || isPlayingRef.current) {
+            player.pauseVideo();
+          }
+        } catch {
+          // Ignore
         }
-      } catch {
-        // Ignore
       }
     };
 
@@ -1792,7 +2305,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       window.removeEventListener('gracaplay-pip-resume', handlePipResume);
       window.removeEventListener('gracaplay-app-stopped', handleAppStopped);
     };
-  }, []);
+  }, [getActivePlayer]);
 
   const isScrubbing = scrubSeconds !== null;
   const displayedTime =
@@ -1965,7 +2478,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         <div
           className={`w-full h-full flex flex-col will-change-transform ${
             shouldAnimateTrack
-              ? 'transition-transform duration-[360ms] ease-[cubic-bezier(0.22,1,0.36,1)]'
+              ? 'transition-transform duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)]'
               : 'transition-none'
           }`}
           style={{

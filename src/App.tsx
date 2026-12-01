@@ -536,27 +536,95 @@ function formatPrefetchedDurationLabel(totalSeconds: number): string {
   return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
+function buildInstantBootUnseenState(startupHint: NotificationVideoHint | null): {
+  items: ChristianShort[];
+  usedUnseenReserve: boolean;
+} {
+  if (startupHint?.videoId) {
+    const optimistic = buildOptimisticShortFromHint(startupHint);
+    return { items: optimistic ? [optimistic] : [], usedUnseenReserve: false };
+  }
+
+  const cachedRaw = readCachedFeedSnapshot().filter(isCurrentDayPlayableItem);
+  if (cachedRaw.length === 0) {
+    return { items: [], usedUnseenReserve: false };
+  }
+
+  const initialSeen = readStoredIdList(SEEN_STORAGE_KEY, LEGACY_SEEN_STORAGE_KEY);
+  const initialTop = readStoredIdList(LAST_SESSION_TOP_KEY);
+  const initialTitles = readStoredIdList(SEEN_TITLES_STORAGE_KEY);
+
+  // Retire the previous session's top surfaced videos right away so reopening NEVER repeats them,
+  // while promoting genuinely unseen tail items for instant 0ms playback.
+  const retiredPrevTop = Array.from(
+    new Set([
+      ...extractSessionTopIds(cachedRaw),
+      ...cachedRaw.slice(0, 15).map((item) => item.id),
+    ])
+  );
+  const updatedLastTop = Array.from(new Set([...retiredPrevTop, ...initialTop])).slice(
+    0,
+    MAX_SURFACED_TOP_IDS
+  );
+  try {
+    localStorage.setItem(LAST_SESSION_TOP_KEY, JSON.stringify(updatedLastTop));
+  } catch {
+    // Ignore storage quota errors
+  }
+
+  const freshReserve = filterFreshUnseenItems(
+    cachedRaw,
+    initialSeen,
+    updatedLastTop,
+    initialTitles
+  );
+
+  if (freshReserve.length >= 8) {
+    const diverseReserve = buildDiverseFeed(freshReserve, true);
+    const nextBootTop = extractSessionTopIds(diverseReserve);
+    const nextTopAll = Array.from(new Set([...nextBootTop, ...updatedLastTop])).slice(
+      0,
+      MAX_SURFACED_TOP_IDS
+    );
+    try {
+      localStorage.setItem(LAST_SESSION_TOP_KEY, JSON.stringify(nextTopAll));
+    } catch {
+      // Ignore storage quota errors
+    }
+    writeCachedFeedSnapshot(
+      diverseReserve,
+      new Set(initialSeen),
+      new Set(nextTopAll),
+      new Set(initialTitles)
+    );
+    return { items: diverseReserve, usedUnseenReserve: true };
+  }
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return {
+      items: prioritizeAndShuffleFeed(cachedRaw, initialSeen, updatedLastTop, initialTitles),
+      usedUnseenReserve: true,
+    };
+  }
+
+  try {
+    localStorage.removeItem(FEED_CACHE_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+  return { items: [], usedUnseenReserve: false };
+}
+
 export function App() {
-  const [allShorts, setAllShorts] = useState<ChristianShort[]>(() => {
-    const nativeHint = consumeInitialNativeNotificationHint();
-    const webHint = getSharedNotificationHintFromUrl();
-    const startupHint = nativeHint || webHint;
-    if (startupHint?.videoId) {
-      const optimistic = buildOptimisticShortFromHint(startupHint);
-      return optimistic ? [optimistic] : [];
-    }
-    // Always fetch brand-new videos on every app open when online; use offline snapshot only when offline
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-      const cachedRaw = readCachedFeedSnapshot().filter(isCurrentDayPlayableItem);
-      const initialSeen = readStoredIdList(SEEN_STORAGE_KEY, LEGACY_SEEN_STORAGE_KEY);
-      const initialTop = readStoredIdList(LAST_SESSION_TOP_KEY);
-      const initialTitles = readStoredIdList(SEEN_TITLES_STORAGE_KEY);
-      return cachedRaw.length > 0
-        ? prioritizeAndShuffleFeed(cachedRaw, initialSeen, initialTop, initialTitles)
-        : [];
-    }
-    return [];
-  });
+  const initialDeepLinkHint = consumeInitialNativeNotificationHint();
+  const initialWebHint = getSharedNotificationHintFromUrl();
+  const initialStartupHint = initialDeepLinkHint || initialWebHint;
+  const initialBootState = useMemo(
+    () => buildInstantBootUnseenState(initialStartupHint),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+  const [allShorts, setAllShorts] = useState<ChristianShort[]>(initialBootState.items);
   const [sourceMode, setSourceMode] = useState<'youtube_api' | 'curated_rss'>('curated_rss');
   const [apiKeyConfigured, setApiKeyConfigured] = useState(false);
   const [activeCategory, setActiveCategory] = useState<ShortCategory>('all');
@@ -618,9 +686,6 @@ export function App() {
     return false;
   });
 
-  const initialDeepLinkHint = consumeInitialNativeNotificationHint();
-  const initialWebHint = getSharedNotificationHintFromUrl();
-  const initialStartupHint = initialDeepLinkHint || initialWebHint;
   const initialPinnedVideoId = initialStartupHint?.videoId || '';
   const [pinnedVideoId, setPinnedVideoId] = useState<string>(initialPinnedVideoId);
   const pinnedVideoIdRef = useRef<string>(initialPinnedVideoId);
@@ -628,6 +693,7 @@ export function App() {
     initialStartupHint ? buildOptimisticShortFromHint(initialStartupHint) : null
   );
   const isCatalogFetchInFlightRef = useRef<boolean>(false);
+  const bootedFromInstantReserveRef = useRef<boolean>(initialBootState.usedUnseenReserve);
   const [playbackSettledVideoId, setPlaybackSettledVideoId] = useState<string | null>(null);
   const [prefetchedMetadataById, setPrefetchedMetadataById] = useState<
     Record<string, PrefetchedYouTubeVideoMetadata>
@@ -1197,10 +1263,12 @@ export function App() {
         const anchorIdxInAll = activeShort
           ? allShortsRef.current.findIndex((item) => item.id === activeShort.id)
           : -1;
-        const prefix =
+        // Preserve active video AND the immediate pre-buffered next slide when present
+        const keepEndIdx =
           anchorIdxInAll >= 0
-            ? allShortsRef.current.slice(0, anchorIdxInAll + 1)
-            : allShortsRef.current.slice(0, 1);
+            ? Math.min(allShortsRef.current.length, anchorIdxInAll + 2)
+            : Math.min(allShortsRef.current.length, 2);
+        const prefix = allShortsRef.current.slice(0, keepEndIdx);
         const prefixIds = new Set(prefix.map((item) => item.id));
         const seenTitleSet = seenTitleKeysSetRef.current;
         const prefixTitleSet = new Set(
@@ -1273,12 +1341,12 @@ export function App() {
 
   const loadShorts = useCallback(
     async (forceRefresh = false) => {
-      const hasPinnedOpening = Boolean(pinnedVideoIdRef.current) && allShortsRef.current.length > 0;
-      const preserveOnThisLoad = !forceRefresh && hasPinnedOpening;
+      const hasExistingOpening = allShortsRef.current.length > 0;
+      const preserveOnThisLoad = !forceRefresh && hasExistingOpening;
       isCatalogFetchInFlightRef.current = true;
       if (forceRefresh) {
         setIsRefreshing(true);
-      } else if (allShortsRef.current.length === 0) {
+      } else if (!hasExistingOpening) {
         setLoading(true);
       }
       setError(null);
@@ -1399,22 +1467,26 @@ export function App() {
   );
 
   useEffect(() => {
-    // Retire any surfaced opening items from a previous session snapshot in memory + storage
-    // before requesting today's fresh batch so app open never repeats previous-session top videos.
-    const previousCache = readCachedFeedSnapshot();
-    if (previousCache.length > 0) {
-      const openingIds = previousCache
-        .filter((item) => item.id !== pinnedVideoIdRef.current)
-        .slice(0, 12)
-        .map((item) => item.id);
-      if (openingIds.length > 0) {
-        persistNextSessionTopIds(openingIds, true);
+    if (!bootedFromInstantReserveRef.current) {
+      // Retire any remaining surfaced opening items from a small previous session snapshot
+      // before requesting fresh videos so app open never repeats previous-session top videos.
+      const previousCache = readCachedFeedSnapshot();
+      if (previousCache.length > 0) {
+        const openingIds = previousCache
+          .filter((item) => item.id !== pinnedVideoIdRef.current)
+          .slice(0, 12)
+          .map((item) => item.id);
+        if (openingIds.length > 0) {
+          persistNextSessionTopIds(openingIds, true);
+        }
+        try {
+          localStorage.removeItem(FEED_CACHE_STORAGE_KEY);
+        } catch {
+          // Ignore storage errors
+        }
       }
-      try {
-        localStorage.removeItem(FEED_CACHE_STORAGE_KEY);
-      } catch {
-        // Ignore storage errors
-      }
+    } else {
+      bootedFromInstantReserveRef.current = false;
     }
     // Pre-warm YouTube IFrame Player API immediately on mount for faster first playback
     loadYouTubeIframeApi().catch(() => {});
@@ -2540,7 +2612,7 @@ export function App() {
     if (!targetId) return;
 
     const isCurrentPlaying = Boolean(currentItem?.id && playbackSettledVideoId === currentItem.id);
-    const delayMs = isCurrentPlaying ? 260 : 1550;
+    const delayMs = isCurrentPlaying ? 1200 : 2200;
     const timer = window.setTimeout(() => {
       prefetchYouTubeVideoMetadata(targetId);
     }, delayMs);
