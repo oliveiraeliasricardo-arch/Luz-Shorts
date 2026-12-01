@@ -400,6 +400,7 @@ const upcomingWatchCheckCache = new Map<
   { upcoming: boolean; durationSeconds: number | null; checkedAtMs: number }
 >();
 const inFlightWatchChecks = new Map<string, Promise<boolean>>();
+let watchPageBotBlockedUntilMs = 0;
 
 function isCurrentDayEligibleItem(item: ChristianShort): boolean {
   if (isUpcomingOrPremiereEntry(item.title, item.description, item.publishedAt)) {
@@ -453,6 +454,10 @@ async function isWatchPageUpcomingPremiere(videoId: string): Promise<boolean> {
   const cached = getFreshWatchUpcomingCached(videoId);
   if (cached !== null) return cached;
 
+  if (Date.now() < watchPageBotBlockedUntilMs) {
+    return false;
+  }
+
   const existingPromise = inFlightWatchChecks.get(videoId);
   if (existingPromise) return existingPromise;
 
@@ -463,10 +468,17 @@ async function isWatchPageUpcomingPremiere(videoId: string): Promise<boolean> {
           'User-Agent': 'Mozilla/5.0 (compatible; GracaPlay/1.0)',
           'Accept-Language': 'pt-BR,pt;q=0.9,en;q=0.8',
         },
-        signal: AbortSignal.timeout(4000),
+        signal: AbortSignal.timeout(1800),
       });
       if (!res.ok) return false;
       const html = await res.text();
+      if (
+        /"status"\s*:\s*"LOGIN_REQUIRED"/i.test(html) &&
+        /not a bot|confirmar que voc[eê] n[aã]o [eé] um rob[oô]/i.test(html)
+      ) {
+        watchPageBotBlockedUntilMs = Date.now() + 3 * 60 * 1000;
+        return false;
+      }
       const upcoming = isWatchHtmlUpcomingPremiere(html);
       const parsedDuration = extractLengthSecondsFromWatchHtml(html);
 
@@ -497,7 +509,7 @@ async function filterOutUpcomingUnverifiedItems(
 ): Promise<ChristianShort[]> {
   if (items.length === 0) return [];
   const checkNullOnly = options?.checkNullDurationOnly ?? true;
-  const maxChecks = options?.maxChecks ?? 80;
+  const maxChecks = options?.maxChecks ?? 24;
 
   const preFiltered = items.filter(isCurrentDayEligibleItem);
   const toVerify: ChristianShort[] = [];
@@ -511,13 +523,68 @@ async function filterOutUpcomingUnverifiedItems(
     }
   }
 
-  if (toVerify.length > 0) {
+  // Batch-verify via YouTube Data API when available (~120ms for 50 items) before scraping HTML
+  const apiKey = process.env.YOUTUBE_API_KEY?.trim() || '';
+  if (toVerify.length > 0 && isYoutubeApiUsable(apiKey)) {
+    const batchIds = toVerify.slice(0, 50).map((i) => i.id);
+    try {
+      const params = new URLSearchParams({
+        key: apiKey,
+        part: 'snippet,contentDetails,status,liveStreamingDetails',
+        id: batchIds.join(','),
+      });
+      const res = await fetch(
+        `https://www.googleapis.com/youtube/v3/videos?${params.toString()}`,
+        { signal: AbortSignal.timeout(2200) }
+      );
+      if (res.ok) {
+        const data = (await res.json()) as {
+          items?: Array<{
+            id: string;
+            snippet?: { liveBroadcastContent?: string; publishedAt?: string };
+            contentDetails?: { duration?: string };
+            status?: {
+              embeddable?: boolean;
+              privacyStatus?: string;
+              publishAt?: string;
+              uploadStatus?: string;
+            };
+            liveStreamingDetails?: {
+              scheduledStartTime?: string;
+              actualStartTime?: string;
+              actualEndTime?: string;
+            };
+          }>;
+        };
+        const nowCheckMs = Date.now();
+        for (const v of data.items ?? []) {
+          const check = isYouTubeVideoPlayable(v);
+          upcomingWatchCheckCache.set(v.id, {
+            upcoming: !check.playable,
+            durationSeconds: check.durationSeconds,
+            checkedAtMs: nowCheckMs,
+          });
+        }
+      } else {
+        const errBody = await res.text().catch(() => '');
+        markYoutubeApiHttpError(res.status, errBody);
+      }
+    } catch {
+      // Fall through cleanly to watch check fallback below
+    }
+  }
+
+  const remainingToScrape = toVerify.filter(
+    (item) => getFreshWatchUpcomingCached(item.id) === null
+  );
+  if (remainingToScrape.length > 0 && Date.now() >= watchPageBotBlockedUntilMs) {
     let cursor = 0;
-    const workerCount = Math.min(12, toVerify.length);
+    const workerCount = Math.min(8, remainingToScrape.length);
     await Promise.all(
       Array.from({ length: workerCount }, async () => {
-        while (cursor < toVerify.length) {
-          const current = toVerify[cursor++];
+        while (cursor < remainingToScrape.length) {
+          if (Date.now() < watchPageBotBlockedUntilMs) break;
+          const current = remainingToScrape[cursor++];
           await isWatchPageUpcomingPremiere(current.id);
         }
       })
@@ -904,7 +971,11 @@ function createPaginationCursor(
   return cursor;
 }
 
-async function fetchFromCuratedRss(pageIndex = 0, timeoutMs = 4200): Promise<ChristianShort[]> {
+async function fetchFromCuratedRss(
+  pageIndex = 0,
+  timeoutMs = 2800,
+  options?: { maxWatchChecks?: number }
+): Promise<ChristianShort[]> {
   const rssItems = await fetchCuratedRssWithAdapter(async (url) => {
     const res = await fetch(url, {
       headers: { 'User-Agent': 'Mozilla/5.0 (compatible; GracaPlay/1.0)' },
@@ -930,13 +1001,18 @@ async function fetchFromCuratedRss(pageIndex = 0, timeoutMs = 4200): Promise<Chr
       olderOther.push(item);
     }
   }
-  const verifiedRecent = await filterOutUpcomingUnverifiedItems(recentOrFeliz, {
-    maxChecks: 90,
-  });
+  const maxWatchChecks = options?.maxWatchChecks ?? 24;
+  const verifiedRecent =
+    maxWatchChecks > 0
+      ? await filterOutUpcomingUnverifiedItems(recentOrFeliz, { maxChecks: maxWatchChecks })
+      : recentOrFeliz;
   return [...verifiedRecent, ...olderOther];
 }
 
-async function fetchSabbathSchoolRssFeeds(timeoutMs = 2400): Promise<ChristianShort[]> {
+async function fetchSabbathSchoolRssFeeds(
+  timeoutMs = 2200,
+  options?: { maxWatchChecks?: number }
+): Promise<ChristianShort[]> {
   const sabbathChannels = ALL_CURATED_CHANNELS.filter(
     (spec) =>
       spec.defaultCategory === 'escola_sabatina' ||
@@ -967,7 +1043,9 @@ async function fetchSabbathSchoolRssFeeds(timeoutMs = 2400): Promise<ChristianSh
     }
   }
   if (merged.size === 0) return [];
-  return filterOutUpcomingUnverifiedItems([...merged.values()], { maxChecks: 24 });
+  const maxWatchChecks = options?.maxWatchChecks ?? 12;
+  if (maxWatchChecks <= 0) return [...merged.values()];
+  return filterOutUpcomingUnverifiedItems([...merged.values()], { maxChecks: maxWatchChecks });
 }
 
 function isYouTubeVideoPlayable(v: {
@@ -2794,8 +2872,8 @@ async function buildBaseCatalog(
         ['pregacoes', 'shorts', 'escola_sabatina', 'louvores', 'testemunhos', 'feliz7play'],
         existingCatalogIds
       );
-      const rssPromise = fetchFromCuratedRss(0, 2200);
-      const sabbathRssPromise = fetchSabbathSchoolRssFeeds(2200);
+      const rssPromise = fetchFromCuratedRss(0, 1800, { maxWatchChecks: 6 });
+      const sabbathRssPromise = fetchSabbathSchoolRssFeeds(1800, { maxWatchChecks: 6 });
       const [
         { items: apiItems, evaluatedIds, playlistTokens },
         fastRssItems,
@@ -2804,10 +2882,10 @@ async function buildBaseCatalog(
         fastSabbathRss,
       ] = await Promise.all([
         fetchFromYoutubeApi(apiKey, forceRefresh || cachedCatalog !== null),
-        raceWithTimeout(rssPromise, 1200, [] as ChristianShort[]),
-        raceWithTimeout(discoveryPromise, 1200, [] as ChristianShort[]),
-        raceWithTimeout(recentApiPromise, 1300, [] as ChristianShort[]),
-        raceWithTimeout(sabbathRssPromise, 1800, [] as ChristianShort[]),
+        raceWithTimeout(rssPromise, 1100, [] as ChristianShort[]),
+        raceWithTimeout(discoveryPromise, 1100, [] as ChristianShort[]),
+        raceWithTimeout(recentApiPromise, 1200, [] as ChristianShort[]),
+        raceWithTimeout(sabbathRssPromise, 1500, [] as ChristianShort[]),
       ]);
 
       const buildRssExtraMap = (items: ChristianShort[]) => {
@@ -2895,9 +2973,9 @@ async function buildBaseCatalog(
         new Set((cachedCatalog?.items ?? []).map((i) => i.id))
       );
       const [rssFallback, fastDiscoveryExtras, fastSabbathRss] = await Promise.all([
-        fetchFromCuratedRss(0, 2200),
-        raceWithTimeout(discoveryPromise, 1400, [] as ChristianShort[]),
-        raceWithTimeout(fetchSabbathSchoolRssFeeds(2200), 2000, [] as ChristianShort[]),
+        fetchFromCuratedRss(0, 1800, { maxWatchChecks: 6 }),
+        raceWithTimeout(discoveryPromise, 1300, [] as ChristianShort[]),
+        raceWithTimeout(fetchSabbathSchoolRssFeeds(1800, { maxWatchChecks: 6 }), 1600, [] as ChristianShort[]),
       ]);
       const merged = new Map<string, ChristianShort>();
       for (const item of fastSabbathRss) merged.set(item.id, item);
@@ -2922,12 +3000,12 @@ async function buildBaseCatalog(
         .catch(() => {});
     }
   } else {
-    const rssPromise = fetchFromCuratedRss(0, 2200);
+    const rssPromise = fetchFromCuratedRss(0, 1800, { maxWatchChecks: 6 });
     const discoveryPromise = fetchInitialDiscoveryExtras('', new Set());
     const [rssPage0, fastDiscoveryExtras, fastSabbathRss] = await Promise.all([
       rssPromise,
-      raceWithTimeout(discoveryPromise, 1400, [] as ChristianShort[]),
-      raceWithTimeout(fetchSabbathSchoolRssFeeds(2200), 2000, [] as ChristianShort[]),
+      raceWithTimeout(discoveryPromise, 1300, [] as ChristianShort[]),
+      raceWithTimeout(fetchSabbathSchoolRssFeeds(1800, { maxWatchChecks: 6 }), 1600, [] as ChristianShort[]),
     ]);
 
     const merged = new Map<string, ChristianShort>();
@@ -3444,10 +3522,10 @@ export async function getCuratedChristianShorts(options: {
             const activeFilters = cat === 'escola_sabatina' ? sabbathFilters : filters;
             const jobCount =
               cat === 'pregacoes' && lowPreacherDiversity
-                ? 3
-                : cat === 'escola_sabatina' && unseenCountByCat[cat] < 12
-                ? 4
-                : unseenCountByCat[cat] < 16 || options.forceRefresh
+                ? 2
+                : cat === 'escola_sabatina' && unseenCountByCat[cat] < 8
+                ? 2
+                : unseenCountByCat[cat] < 14
                 ? 2
                 : 1;
             for (let j = 0; j < jobCount; j++) {
@@ -3464,14 +3542,14 @@ export async function getCuratedChristianShorts(options: {
           const combinedExcludeForDiscovery = new Set([...clientExcludeSet, ...poolIdSet]);
           const webApiKey = isYoutubeApiUsable(apiKey) ? apiKey : '';
           const freshRssPromise = shouldCheckFreshRssNow
-            ? fetchFromCuratedRss(0, 2600).catch(() => [] as ChristianShort[])
+            ? fetchFromCuratedRss(0, 1400, { maxWatchChecks: 0 }).catch(() => [] as ChristianShort[])
             : Promise.resolve([] as ChristianShort[]);
           const needSabbathRss =
             validReqCat === 'escola_sabatina' ||
             reopenDiscoveryCats.has('escola_sabatina') ||
             unseenCountByCat.escola_sabatina < 6;
           const sabbathRssPromise = needSabbathRss
-            ? fetchSabbathSchoolRssFeeds(2200).catch(() => [] as ChristianShort[])
+            ? fetchSabbathSchoolRssFeeds(1400, { maxWatchChecks: 0 }).catch(() => [] as ChristianShort[])
             : Promise.resolve([] as ChristianShort[]);
           const [playlistRes, discoveryRes, sparseApiRes, freshRssRes, sabbathRssRes] = await Promise.all([
             reopenPlaylistPromises.length > 0
@@ -3593,14 +3671,18 @@ export async function getCuratedChristianShorts(options: {
       'testemunhos',
     ];
     const lowMainCategoryStock = validReqCat
-      ? unseenCountByCat[validReqCat] < 18
-      : mainAllCats.some((c) => unseenCountByCat[c] < 16);
+      ? unseenCountByCat[validReqCat] < (validReqCat === 'escola_sabatina' ? 4 : 14)
+      : mainAllCats.some(
+          (c) =>
+            unseenCountByCat[c] < (c === 'escola_sabatina' ? 3 : c === 'testemunhos' ? 6 : 12)
+        );
     const hasImmediateFeed = validReqCat
-      ? !options.forceRefresh && unseenCountByCat[validReqCat] >= 12
+      ? !options.forceRefresh &&
+        unseenCountByCat[validReqCat] >= (validReqCat === 'escola_sabatina' ? 3 : 10)
       : !options.forceRefresh &&
         totalUnseenInPool >= 24 &&
-        mainAllCats.every((c) => unseenCountByCat[c] >= (c === 'testemunhos' ? 2 : 5)) &&
-        unseenPregacoesActors >= 5;
+        mainAllCats.every((c) => unseenCountByCat[c] >= (c === 'testemunhos' ? 2 : 3)) &&
+        unseenPregacoesActors >= 4;
 
     let reopenAdditions: ChristianShort[] = [];
     const shouldAwaitReplenish =
@@ -3612,15 +3694,24 @@ export async function getCuratedChristianShorts(options: {
       lowPreacherDiversity;
 
     if (shouldAwaitReplenish) {
-      const waitBudgetMs = options.forceRefresh
-        ? 2600
+      const warmPlentyUnseen =
+        hasWarmCatalog &&
+        (validReqCat
+          ? unseenCountByCat[validReqCat] >= 15
+          : totalUnseenInPool >= 50 && !lowMainCategoryStock);
+      const waitBudgetMs = warmPlentyUnseen
+        ? shouldCheckFreshRssNow
+          ? 700
+          : 450
+        : options.forceRefresh
+        ? 1300
         : validReqCat && unseenCountByCat[validReqCat] < 6
-        ? 2500
+        ? 1500
         : totalUnseenInPool < 15
-        ? 2400
+        ? 1500
         : shouldCheckFreshRssNow
-        ? 1900
-        : 1400;
+        ? 1100
+        : 900;
       lastReopenReplenishAtMs = Date.now();
       const replenishPromise = runReopenReplenish();
       reopenAdditions = await raceWithTimeout(
@@ -3824,7 +3915,7 @@ export async function getCuratedChristianShorts(options: {
     validReqCat === 'feliz7play' || validReqCat === 'shorts'
       ? await filterOutUpcomingUnverifiedItems(
           combinedItems.filter((item) => item.category === validReqCat),
-          { maxChecks: 60 }
+          { maxChecks: 16 }
         )
       : combinedItems;
 
@@ -3875,11 +3966,14 @@ export async function getCuratedChristianShorts(options: {
     }
   }
 
-  // Synchronously verify every unverified (durationSeconds == null) item in the returned slice
-  // so neither premieres nor short sermon cuts ever slip into the player.
+  // Synchronously verify only uncached null-duration items (API batch or bounded watch check)
+  // so refresh stays under ~1s while still blocking premieres/cuts.
   const allNullItems = leanFeedItems.filter((item) => item.durationSeconds == null);
   if (allNullItems.length > 0) {
-    const verifiedNull = await filterOutUpcomingUnverifiedItems(allNullItems, { maxChecks: 48 });
+    const syncCheckLimit = isYoutubeApiUsable(apiKey) ? 50 : 6;
+    const verifiedNull = await filterOutUpcomingUnverifiedItems(allNullItems, {
+      maxChecks: syncCheckLimit,
+    });
     const verifiedById = new Map(verifiedNull.map((item) => [item.id, item]));
     const nullTargetIds = new Set(allNullItems.map((item) => item.id));
     leanFeedItems = leanFeedItems

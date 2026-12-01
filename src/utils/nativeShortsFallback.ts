@@ -296,44 +296,29 @@ export async function fetchShortsOnNativeDevice(
   const excludeSet = new Set(excludeIds);
   const archivePage = pageIndex === 0 ? nextNativeArchivePage(randomOffset) : pageIndex % 3;
   const requests: Array<Promise<ChristianShort[]>> = [];
+  const rssTimeoutMs = forceRefresh ? 2100 : 2800;
 
-  if (pageIndex <= 2) {
-    if (archivePage > 0 && pageIndex === 0) {
-      requests.push(
-        fetchCuratedRssWithAdapter((url) => nativeFetchText(url, 3200), 0),
-        fetchCuratedRssWithAdapter((url) => nativeFetchText(url, 3200), archivePage)
-      );
-    } else if (forceRefresh && pageIndex === 0) {
-      requests.push(
-        fetchCuratedRssWithAdapter((url) => nativeFetchText(url, 3200), 0),
-        fetchCuratedRssWithAdapter((url) => nativeFetchText(url, 3200), 1)
-      );
-    } else {
-      requests.push(
-        fetchCuratedRssWithAdapter((url) => nativeFetchText(url, 3200), archivePage)
-      );
-    }
+  if (pageIndex === 0) {
+    requests.push(fetchFastBootstrapRssWithAdapter((url) => nativeFetchText(url, 1500)));
+    requests.push(fetchCuratedRssWithAdapter((url) => nativeFetchText(url, rssTimeoutMs), archivePage));
+  } else if (pageIndex <= 2) {
+    requests.push(
+      fetchCuratedRssWithAdapter((url) => nativeFetchText(url, rssTimeoutMs), archivePage)
+    );
   }
 
   // Deep live YouTube discovery directly from device so standalone APK always loads new unseen videos
-  const baseCats: ContentCategory[] =
-    targetCategory && targetCategory !== 'all'
-      ? [targetCategory, targetCategory, targetCategory]
-      : forceRefresh
-        ? [
-            'pregacoes',
-            'shorts',
-            'louvores',
-            'escola_sabatina',
-            'pregacoes',
-            'shorts',
-            'testemunhos',
-            'feliz7play',
-          ]
-        : ['pregacoes', 'shorts', 'louvores', 'escola_sabatina', 'testemunhos', 'feliz7play'];
   const entropy = Math.abs(
     (seed ?? Math.floor(Date.now() / 1000)) + (randomOffset ?? 0) + pageIndex * 7
   );
+  const rotatedExtra = (['testemunhos', 'feliz7play', 'louvores'] as ContentCategory[])[
+    entropy % 3
+  ];
+  const baseCats: ContentCategory[] =
+    targetCategory && targetCategory !== 'all'
+      ? [targetCategory, targetCategory]
+      : ['pregacoes', 'shorts', 'escola_sabatina', 'louvores', rotatedExtra];
+  const searchTimeoutMs = forceRefresh ? 2800 : 3800;
   baseCats.forEach((cat, idx) => {
     const queries = getNativeDiscoveryQueries(cat);
     const q = queries[(entropy + idx * 3) % queries.length];
@@ -369,7 +354,7 @@ export async function fetchShortsOnNativeDevice(
       (async () => {
         const html = await nativeFetchText(
           `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}${sp}`,
-          4800
+          searchTimeoutMs
         );
         if (!html) return [];
         return extractCuratedItemsFromYoutubeSearchHtml(
@@ -393,7 +378,10 @@ export async function fetchShortsOnNativeDevice(
     }
   }
 
-  const allCompliant = await verifyNativeNullItems([...merged.values()], 24);
+  const allCompliant = await verifyNativeNullItems(
+    [...merged.values()],
+    forceRefresh ? 8 : 14
+  );
   const unseenItems = allCompliant.filter((item) => !excludeSet.has(item.id));
 
   // Rule-preserving anti-empty safeguard on native APK:
