@@ -326,7 +326,10 @@ export async function fetchShortsOnNativeDevice(
   const searchTimeoutMs = forceRefresh ? 2800 : 3800;
   baseCats.forEach((cat, idx) => {
     const queries = getNativeDiscoveryQueries(cat);
-    const q = queries[(entropy + idx * 3) % queries.length];
+    const q =
+      cat === 'louvores' && targetCategory === 'louvores' && idx === 0
+        ? queries[0]
+        : queries[(entropy + idx * 3) % queries.length];
     let sp: string;
     let sortMode: 'week' | 'month' | 'year' | 'latest' | 'relevance';
     if (cat === 'escola_sabatina') {

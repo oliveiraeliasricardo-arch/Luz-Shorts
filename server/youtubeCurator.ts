@@ -710,7 +710,7 @@ function selectBalancedFeedSlice(
       return;
     }
 
-    // Reserve a balanced slice of Novo Hinário Adventista hymns inside Louvores (~15%)
+    // Reserve a balanced slice of Novo Hinário Adventista hymns inside Louvores (~24%)
     // so official hymns always appear alongside diverse contemporary & Adventist worship
     const reservedHinario: ChristianShort[] = [];
     let workingList = list;
@@ -721,7 +721,7 @@ function selectBalancedFeedSlice(
       const otherHinarioCandidates = list.filter(
         (item) => isNovoHinarioAdventistaItem(item) && item.channelId !== 'UCQhkLOO40bmTMeLcbspKW8A'
       );
-      const targetHinarioQuota = Math.min(7, officialHinarioCandidates.length + otherHinarioCandidates.length);
+      const targetHinarioQuota = Math.min(11, officialHinarioCandidates.length + otherHinarioCandidates.length);
       if (targetHinarioQuota > 0) {
         const rotatedOfficial = [...officialHinarioCandidates];
         if (rotatedOfficial.length > 1 && entropy > 0) {
@@ -733,7 +733,7 @@ function selectBalancedFeedSlice(
           const shift = (entropy * 3) % rotatedOther.length;
           rotatedOther.push(...rotatedOther.splice(0, shift));
         }
-        const officialTarget = Math.min(rotatedOfficial.length, Math.max(4, Math.ceil(targetHinarioQuota * 0.7)));
+        const officialTarget = Math.min(rotatedOfficial.length, Math.max(6, Math.ceil(targetHinarioQuota * 0.75)));
         reservedHinario.push(...rotatedOfficial.slice(0, officialTarget));
         if (reservedHinario.length < targetHinarioQuota) {
           reservedHinario.push(...rotatedOther.slice(0, targetHinarioQuota - reservedHinario.length));
@@ -1425,7 +1425,7 @@ async function fetchFromYoutubeApi(
     (p) => !exhaustedPlaylistIds.has(p)
   );
   const specialBatch = [
-    ...pickRotatedPlaylists(hinarioPool, 2),
+    ...pickRotatedPlaylists(hinarioPool, advancePlaylists ? 4 : 3),
     ...pickRotatedPlaylists(cdJovemFresh.length > 0 ? cdJovemFresh : CD_JOVEM_PLAYLISTS, advancePlaylists ? 3 : 2),
     ...pickRotatedPlaylists(adoradoresFresh.length > 0 ? adoradoresFresh : ADORADORES_PLAYLISTS, advancePlaylists ? 3 : 2),
   ];
@@ -3416,12 +3416,14 @@ export async function getCuratedChristianShorts(options: {
       const canUseApi = isYoutubeApiUsable(apiKey);
       if (canUseApi) {
         const rotateTargets: Array<{ pid: string; hint: ContentCategory; token: string | null }> = [];
+        const hinarioTargets = pickRotatedPlaylists(
+          NOVO_HINARIO_PLAYLISTS.filter((p) => !exhaustedPlaylistIds.has(p)),
+          2,
+          requestRng
+        );
+        const hinarioTargetSet = new Set(hinarioTargets);
         const rotateSpecial = [
-          ...pickRotatedPlaylists(
-            NOVO_HINARIO_PLAYLISTS.filter((p) => !exhaustedPlaylistIds.has(p)),
-            1,
-            requestRng
-          ),
+          ...hinarioTargets,
           ...pickRotatedPlaylists(
             CD_JOVEM_PLAYLISTS.filter((p) => !exhaustedPlaylistIds.has(p)),
             2,
@@ -3434,8 +3436,14 @@ export async function getCuratedChristianShorts(options: {
           ),
         ];
         for (const pid of rotateSpecial) {
-          const tok = persistentPlaylistTokens[pid] ?? null;
-          if (tok) rotateTargets.push({ pid, hint: 'louvores', token: tok });
+          const tok = persistentPlaylistTokens[pid];
+          if (
+            tok ||
+            ((hinarioTargetSet.has(pid) || validReqCat === 'louvores' || options.forceRefresh) &&
+              tok === undefined)
+          ) {
+            rotateTargets.push({ pid, hint: 'louvores', token: tok ?? null });
+          }
         }
         const targetCats = validReqCat
           ? ([validReqCat].filter((c) => c !== 'louvores') as ContentCategory[])
@@ -3770,7 +3778,7 @@ export async function getCuratedChristianShorts(options: {
         officialHinario.push(...officialHinario.splice(0, shiftOfficial));
       }
       const orderedHinarioArchive = [...officialHinario, ...otherHinario];
-      const promoteCount = Math.min(9, orderedHinarioArchive.length);
+      const promoteCount = Math.min(16, orderedHinarioArchive.length);
       recentUnseen.push(...orderedHinarioArchive.slice(0, promoteCount));
       archiveUnseen.push(...orderedHinarioArchive.slice(promoteCount));
     }
@@ -4427,6 +4435,61 @@ export async function getMoreChristianShorts(options: {
       }
     }
 
+    if ((validCat === 'louvores' || isAllFeed) && isYoutubeApiUsable(apiKey)) {
+      const minHinarioWanted = validCat === 'louvores' ? 3 : 1;
+      const currentHinarioCount = collected.filter(isNovoHinarioAdventistaItem).length;
+      if (currentHinarioCount < minHinarioWanted) {
+        const unexhaustedHinario = NOVO_HINARIO_PLAYLISTS.filter(
+          (pid) => !state!.playlistStates[pid]?.done && !exhaustedPlaylistIds.has(pid)
+        );
+        if (unexhaustedHinario.length > 0) {
+          const targetHinarioPid =
+            unexhaustedHinario[(state.round + requestEntropy) % unexhaustedHinario.length];
+          const prevToken = state.playlistStates[targetHinarioPid]?.nextPageToken ?? null;
+          const res = await fetchChannelPlaylistPage(apiKey, targetHinarioPid, 'louvores', prevToken, 25);
+          if (res.nextPageToken) {
+            state.playlistStates[targetHinarioPid] = { nextPageToken: res.nextPageToken, done: false };
+          } else if (isYoutubeApiUsable(apiKey)) {
+            state.playlistStates[targetHinarioPid] = { nextPageToken: null, done: true };
+          }
+          const hMap = new Map<string, CandidateVideo>();
+          for (const c of res.candidates) {
+            if (!state.seenIds.has(c.id)) hMap.set(c.id, c);
+          }
+          if (hMap.size > 0) {
+            const verifiedHinario = await hydrateAndVerifyCandidates(apiKey, hMap);
+            for (const item of verifiedHinario) {
+              pushDiversifiedItem(item);
+            }
+          }
+        }
+        if (collected.filter(isNovoHinarioAdventistaItem).length < minHinarioWanted) {
+          const hinarioQueries = [
+            'novo hinário adventista oficial hino',
+            'novo hinário adventista hino 100',
+            'novo hinário adventista hino 200',
+            'novo hinário adventista hino 300',
+            'novo hinário adventista hino 400',
+            'novo hinário adventista hino 500',
+            'novo hinário adventista letra cpb',
+          ];
+          const hQuery = hinarioQueries[(state.round + requestEntropy) % hinarioQueries.length];
+          const hinarioDiscovered = await fetchYoutubeWebSearch(
+            apiKey,
+            hQuery,
+            'louvores',
+            state.round % 2 === 0 ? 'relevance' : 'year',
+            state.seenIds
+          ).catch(() => [] as ChristianShort[]);
+          for (const item of hinarioDiscovered) {
+            if (isNovoHinarioAdventistaItem(item)) {
+              pushDiversifiedItem(item);
+            }
+          }
+        }
+      }
+    }
+
     if (overflowCollected.length > 0 && cachedCatalog) {
       cachedCatalog.items = mergeIntoCatalogPool(overflowCollected, cachedCatalog.items);
     }
@@ -4523,6 +4586,64 @@ export async function getMoreChristianShorts(options: {
         if (r.status !== 'fulfilled') continue;
         for (const item of r.value) {
           pushFallbackItem(item);
+        }
+      }
+    }
+  }
+  if (validCat === 'louvores' || isAllFeed) {
+    const minFallbackHinario = validCat === 'louvores' ? 2 : 1;
+    if (fresh.filter(isNovoHinarioAdventistaItem).length < minFallbackHinario) {
+      const hPid =
+        NOVO_HINARIO_PLAYLISTS[(rssPage + requestEntropy) % NOVO_HINARIO_PLAYLISTS.length];
+      try {
+        const hRes = await fetch(
+          `https://www.youtube.com/feeds/videos.xml?playlist_id=${hPid}`,
+          {
+            headers: { 'User-Agent': 'Mozilla/5.0 (compatible; GracaPlay/1.0)' },
+            signal: AbortSignal.timeout(2200),
+          }
+        );
+        if (hRes.ok) {
+          const hXml = await hRes.text();
+          if (hXml.includes('<entry>')) {
+            const hItems = parseChannelRssXml(
+              hXml,
+              {
+                id: 'UCQhkLOO40bmTMeLcbspKW8A',
+                title: 'Novo Hinário Adventista',
+                doctrineScope: 'adventista',
+                defaultCategory: 'louvores',
+                allowInCategories: ['louvores'],
+              },
+              false,
+              true
+            );
+            for (const item of hItems) pushFallbackItem(item);
+          }
+        }
+      } catch {
+        // Ignore transient RSS timeout
+      }
+      if (fresh.filter(isNovoHinarioAdventistaItem).length < minFallbackHinario) {
+        const hinarioQueries = [
+          'novo hinário adventista oficial hino',
+          'novo hinário adventista hino 100',
+          'novo hinário adventista hino 200',
+          'novo hinário adventista hino 300',
+          'novo hinário adventista hino 400',
+          'novo hinário adventista hino 500',
+          'novo hinário adventista letra cpb',
+        ];
+        const hQuery = hinarioQueries[(rssPage + requestEntropy) % hinarioQueries.length];
+        const webHinario = await fetchYoutubeWebSearch(
+          '',
+          hQuery,
+          'louvores',
+          rssPage % 2 === 0 ? 'relevance' : 'year',
+          state.seenIds
+        ).catch(() => [] as ChristianShort[]);
+        for (const item of webHinario) {
+          if (isNovoHinarioAdventistaItem(item)) pushFallbackItem(item);
         }
       }
     }

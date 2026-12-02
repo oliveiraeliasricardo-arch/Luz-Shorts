@@ -1429,8 +1429,14 @@ function hasChristianRelevance(
   return STRONG_DESC_CHRISTIAN_RE.test(description);
 }
 
+function foldUnicodeAccents(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
 const STRICT_TALK_BLOCK_RE =
-  /\b(podcast|prega[cç][aã]o|serm[aã]o|devocional|medita[cç][aã]o|escola sabatina|li[cç][aã]o|fonte de alegria|sob suas asas|protagonistas|entrevista|bate-?papo|react|reagindo|como tocar|tutorial|aula|v[ií]deo ?aula|preceito|cifra|making of|bastidores|not[ií]cia|reportagem|relat[oó]rio|informativo|document[aá]rio|s[eé]ri[ae] b[ií]blica|crescimento espiritual|compartilheesperan[cç]a|epis[oó]dio|ep\.?\s*\d+|t\d+e\d+|retrospectiva)\b/i;
+  /\b(podcast|pregacao|sermao|devocional|meditacao|escola sabatina|licao|fonte de alegria|sob suas asas|protagonistas|semana do espirito de profecia|espirito de profecia|a missao da igreja|grande conflito|lancamento.*livro|book\s+trailer|curso\s+biblico|culto\s+de\s+por\s+do\s+sol|meditacao\s+diaria|matutina|cpb\s+mais|entrevista|bate-?papo|react|reagindo|como tocar|tutorial|aula|video ?aula|preceito|cifra|making of|bastidores|noticia|reportagem|relatorio|informativo|documentario|serie biblica|crescimento espiritual|compartilheesperanca|episodio|ep\.?\s*\d+|t\d+e\d+|retrospectiva)\b/i;
 
 function looksLikeWorshipSong(
   title: string,
@@ -1440,7 +1446,11 @@ function looksLikeWorshipSong(
   searchMode = false,
   hintCategory?: ContentCategory
 ): boolean {
-  if (STRICT_TALK_BLOCK_RE.test(title)) {
+  const nTitle = foldUnicodeAccents(title);
+  const nDescHead = foldUnicodeAccents(description.slice(0, 260));
+  const isCpbChannel = channelId === 'UCQhkLOO40bmTMeLcbspKW8A';
+
+  if (STRICT_TALK_BLOCK_RE.test(nTitle)) {
     return false;
   }
 
@@ -1448,59 +1458,60 @@ function looksLikeWorshipSong(
     channelId === 'UCIvT_5iKmxPksHRqv4g_GZQ' ||
     channelId === 'UCFTFFVStluyIusWi71Yc0sA' ||
     channelId === 'UCj14fcdKiGxi2qQsqhPf9tg' ||
-    /\b(n(o|ô)vo hin[aá]rio|hin[aá]rio adventista|hino\s*\d+|cd\s*jovem|minist[eé]rio jovem|adoradores(\s*[1-5])?|menos um)\b/i.test(
-      title
+    (isCpbChannel && /\b(hino\s*0*\d+|hinario|novo\s+hinario)\b/i.test(nTitle)) ||
+    /\b(novo hinario|hinario adventista|hino\s*0*\d+|cd\s*jovem|ministerio jovem|adoradores(\s*[1-5])?|menos um)\b/i.test(
+      nTitle
     );
 
   if (isOfficialHymnOrYouthCollection) {
     return true;
   }
 
-  if (NON_SONG_TALK_PATTERNS.some((re) => re.test(title))) {
+  if (NON_SONG_TALK_PATTERNS.some((re) => re.test(title) || re.test(nTitle))) {
     return false;
   }
   const descHead = description.slice(0, 260);
   if (
     !searchMode &&
-    (/#shorts?\b|\b(podcast|devocional|entrevista|reportagem|homenagem|bastidores|making of|document[aá]rio|react|reagindo|vlog|tutorial|como tocar)\b/i.test(
-      descHead
-    ))
+    /#shorts?\b|\b(podcast|devocional|entrevista|reportagem|homenagem|bastidores|making of|documentario|react|reagindo|vlog|tutorial|como tocar)\b/i.test(
+      nDescHead
+    )
   ) {
     return false;
   }
-  if (searchMode && STRICT_TALK_BLOCK_RE.test(descHead)) {
+  if (searchMode && STRICT_TALK_BLOCK_RE.test(nDescHead)) {
     return false;
   }
-  if (WORSHIP_SONG_POSITIVE_PATTERNS.some((re) => re.test(title))) {
+  if (WORSHIP_SONG_POSITIVE_PATTERNS.some((re) => re.test(title) || re.test(nTitle))) {
     return true;
   }
-  if (/\b(letra,\s*m[uú]sica e arranjo|letra e m[uú]sica:|arranjo musical:)\b/i.test(description)) {
+  if (/\b(letra,\s*musica e arranjo|letra e musica:|arranjo musical:)\b/i.test(foldUnicodeAccents(description))) {
     return true;
   }
   const allowLooseHyphenStructure =
-    isWorshipChannel ||
-    (searchMode && (hintCategory === undefined || hintCategory === 'louvores'));
+    (isWorshipChannel && !isCpbChannel) ||
+    (searchMode && !isCpbChannel && (hintCategory === undefined || hintCategory === 'louvores'));
   if (allowLooseHyphenStructure) {
     // Require song/music title structure ("Artist - Song" / "Song | Tag" / music keywords)
     // or explicit songwriting/composition credits in the description (avoiding generic social footer text)
     if (
       /[^|–-]+\s[-–|]\s[^|–-]+/.test(title) &&
-      !/\b(vlog|tour|agenda|convite|aviso|homenagem|anivers[aá]rio|15 anos|fatos|curiosidades|reencontro|together|estudo|b[ií]bli|prega[cç][aã]o|serm[aã]o|culto|testemunh|epis[oó]dio|temporada)\b/i.test(
-        title
+      !/\b(vlog|tour|agenda|convite|aviso|homenagem|aniversario|15 anos|fatos|curiosidades|reencontro|together|estudo|bibli|pregacao|sermao|culto|testemunh|episodio|temporada)\b/i.test(
+        nTitle
       )
     ) {
       return true;
     }
     if (
       searchMode &&
-      /\b(m[uú]sica|can[cç][aã]o|hino|louvor|adora[cç][aã]o|gospel|harpa|coral|quarteto|cantor[a]?|voz|áudio|audio|álbum|album|single|cd|dvd)\b/i.test(
-        `${title} ${descHead}`
+      /\b(musica|cancao|hino|louvor|adoracao|gospel|harpa|coral|quarteto|cantor[a]?|voz|audio|album|single|cd|dvd)\b/i.test(
+        `${nTitle} ${nDescHead}`
       )
     ) {
       return true;
     }
-    return /\b(letra:|composi[cç][aã]o:|compositor|arranjo musical|ficha t[eé]cnica)\b/i.test(
-      description
+    return /\b(letra:|composicao:|compositor|arranjo musical|ficha tecnica)\b/i.test(
+      foldUnicodeAccents(description)
     );
   }
   return false;
@@ -1665,9 +1676,13 @@ export function classifyShort(
     searchMode,
     hintCategory
   );
+  const isCpbChannel = channelId === 'UCQhkLOO40bmTMeLcbspKW8A';
+  const foldedTitle = foldUnicodeAccents(title);
   const hasStrongMusicTag =
-    isWorshipChannel ||
-    (WORSHIP_SONG_POSITIVE_PATTERNS.some((re) => re.test(title)) && !STRICT_TALK_BLOCK_RE.test(title));
+    (isWorshipChannel && !isCpbChannel) ||
+    (!STRICT_TALK_BLOCK_RE.test(foldedTitle) &&
+      (WORSHIP_SONG_POSITIVE_PATTERNS.some((re) => re.test(title) || re.test(foldedTitle)) ||
+        (isCpbChannel && /\b(novo\s+hinario|hinario\s+adventista|hino\s*0*\d+)\b/i.test(foldedTitle))));
   const isSabbathSchoolStudy =
     !hasStrongMusicTag &&
     !isKidsSabbathLesson &&
@@ -2317,10 +2332,11 @@ export async function fetchFastBootstrapRssWithAdapter(
   }
 
   const hinarioRssPlaylists = RSS_LOUVOR_PLAYLISTS.slice(0, 6);
-  const extraPlaylist =
-    hinarioRssPlaylists[Math.floor(Math.random() * hinarioRssPlaylists.length)] ??
-    RSS_LOUVOR_PLAYLISTS[0];
-  if (extraPlaylist) {
+  const firstHIdx = Math.floor(Math.random() * hinarioRssPlaylists.length);
+  const secondHIdx = (firstHIdx + 2) % hinarioRssPlaylists.length;
+  for (const hIdx of [firstHIdx, secondHIdx]) {
+    const extraPlaylist = hinarioRssPlaylists[hIdx];
+    if (!extraPlaylist) continue;
     tasks.push(
       (async () => {
         const xml = await fetchXml(
@@ -2543,12 +2559,18 @@ export async function fetchCuratedRssWithAdapter(
     }
   }
 
-  // Rotate across Novo Hinário Adventista, Adoradores, and CD Jovem playlist RSS feeds
-  const playlistSliceSize = 6;
-  const startOffset = (pageIndex * playlistSliceSize) % RSS_LOUVOR_PLAYLISTS.length;
-  for (let i = 0; i < playlistSliceSize; i++) {
-    const entry =
-      RSS_LOUVOR_PLAYLISTS[(startOffset + i) % RSS_LOUVOR_PLAYLISTS.length];
+  // Always rotate across Novo Hinário Adventista (2 playlists per page across 1-600)
+  // alongside Adoradores and CD Jovem playlists on every RSS page.
+  const hinarioRssSlice = RSS_LOUVOR_PLAYLISTS.slice(0, 6);
+  const otherLouvorSlice = RSS_LOUVOR_PLAYLISTS.slice(6);
+  const pickedLouvorPlaylists: typeof RSS_LOUVOR_PLAYLISTS = [];
+  for (let i = 0; i < 2; i++) {
+    pickedLouvorPlaylists.push(hinarioRssSlice[(pageIndex * 2 + i) % hinarioRssSlice.length]);
+  }
+  for (let i = 0; i < 4 && otherLouvorSlice.length > 0; i++) {
+    pickedLouvorPlaylists.push(otherLouvorSlice[(pageIndex * 4 + i) % otherLouvorSlice.length]);
+  }
+  for (const entry of pickedLouvorPlaylists) {
     tasks.push(
       (async () => {
         const xml = await fetchXml(
@@ -2732,22 +2754,35 @@ export function isNovoHinarioAdventistaItem(item: {
   channelTitle?: string;
   title?: string;
 }): boolean {
-  if (item.channelId === 'UCQhkLOO40bmTMeLcbspKW8A') {
+  const normTitle = foldUnicodeAccents(item.title || '');
+  if (
+    STRICT_TALK_BLOCK_RE.test(normTitle) ||
+    NON_SONG_TALK_PATTERNS.some((re) => re.test(item.title || '') || re.test(normTitle))
+  ) {
+    return false;
+  }
+  const normText = foldUnicodeAccents(`${item.title || ''} ${item.channelTitle || ''}`);
+  if (/\b(novo\s+hinario|hinario\s+adventista)\b/i.test(normText)) {
     return true;
   }
-  const text = `${item.title || ''} ${item.channelTitle || ''}`;
-  return /\b(n(o|ô)vo\s+hin[aá]rio|hin[aá]rio\s+adventista)\b/i.test(text);
+  if (
+    item.channelId === 'UCQhkLOO40bmTMeLcbspKW8A' &&
+    /\b(hino\s*0*\d+|hinos|hinario|louvor|coral)\b/i.test(normTitle)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function classifyLouvorSubBucket(item: ChristianShort): LouvorSubBucket {
-  const text = `${item.title} ${item.channelTitle}`;
   if (isNovoHinarioAdventistaItem(item)) {
     return 'hinario';
   }
+  const text = foldUnicodeAccents(`${item.title} ${item.channelTitle}`);
   if (
     item.channelId === 'UCIvT_5iKmxPksHRqv4g_GZQ' ||
     item.channelId === 'UCFTFFVStluyIusWi71Yc0sA' ||
-    /\b(cd\s*jovem|minist[eé]rio jovem|menos um)\b/i.test(text)
+    /\b(cd\s*jovem|ministerio jovem|menos um)\b/i.test(text)
   ) {
     return 'cd_jovem';
   }
@@ -3101,8 +3136,8 @@ function buildCategoryStream(
   const result: ChristianShort[] = [];
   let lastChannelId: string | null = null;
   let nonHinarioStreak = 0;
-  // Place first Novo Hinário hymn around position 3-5 so it appears early while diverse worship leads
-  const firstHinarioAfter = randomize ? 2 + Math.floor(rng() * 3) : 3;
+  // Place first official Novo Hinário hymn at position 2-3 (index 1-2) and repeat regularly every ~3 songs
+  const firstHinarioAfter = randomize ? 1 + Math.floor(rng() * 2) : 1;
   let hinarioInsertedCount = 0;
 
   const popNextFromQueue = (sq: ChristianShort[]): ChristianShort | undefined => {
@@ -3124,7 +3159,7 @@ function buildCategoryStream(
         emittedInRound = true;
       }
 
-      const hinarioThreshold = hinarioInsertedCount === 0 ? firstHinarioAfter : 4;
+      const hinarioThreshold = hinarioInsertedCount === 0 ? firstHinarioAfter : 3;
       if (hinarioQueue.length > 0 && nonHinarioStreak >= hinarioThreshold) {
         const hinarioPick = popNextFromQueue(hinarioQueue);
         if (hinarioPick) {
@@ -3206,7 +3241,15 @@ export function buildTieredDiverseFeed(
 
   const globalSeenIds = new Set<string>();
   for (const rawTier of tiers) {
-    const uniqueTier = deduplicateShorts(rawTier).filter((item) => {
+    // Put official CPB Novo Hinário hymns ahead of covers before deduplicating same-song keys
+    const orderedTier =
+      rawTier.some((item) => item.channelId === 'UCQhkLOO40bmTMeLcbspKW8A')
+        ? [
+            ...rawTier.filter((item) => item.channelId === 'UCQhkLOO40bmTMeLcbspKW8A'),
+            ...rawTier.filter((item) => item.channelId !== 'UCQhkLOO40bmTMeLcbspKW8A'),
+          ]
+        : rawTier;
+    const uniqueTier = deduplicateShorts(orderedTier).filter((item) => {
       if (globalSeenIds.has(item.id)) return false;
       globalSeenIds.add(item.id);
       return true;
