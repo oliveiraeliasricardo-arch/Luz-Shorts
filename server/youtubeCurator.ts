@@ -3942,7 +3942,7 @@ export async function getCuratedChristianShorts(options: {
     ? [validReqCat]
     : leanFeedItems.length === 0
     ? ['pregacoes', 'shorts', 'escola_sabatina', 'louvores', 'testemunhos']
-    : [];
+    : ['escola_sabatina'];
   const excludeOrderList = options.excludeIds ?? [];
   const recencyRank = new Map<string, number>();
   excludeOrderList.forEach((id, idx) => recencyRank.set(id, idx));
@@ -3952,7 +3952,7 @@ export async function getCuratedChristianShorts(options: {
   for (const cat of checkCategories) {
     const presentCount = leanFeedItems.filter((i) => i.category === cat).length;
     if (presentCount > 0) continue;
-    const eligibleRecycled = fullRecycleSource
+    let eligibleRecycled = fullRecycleSource
       .filter((item) => {
         if (item.category !== cat || sliceIds.has(item.id)) return false;
         if (isUpcomingOrPremiereEntry(item.title, item.description, item.publishedAt)) return false;
@@ -3966,7 +3966,23 @@ export async function getCuratedChristianShorts(options: {
         );
       })
       .sort((a, b) => (recencyRank.get(b.id) ?? 0) - (recencyRank.get(a.id) ?? 0))
-      .slice(0, cat === 'escola_sabatina' ? 10 : 12);
+      .slice(0, cat === 'escola_sabatina' ? 12 : 12);
+
+    if (eligibleRecycled.length === 0 && cat === 'escola_sabatina') {
+      const emergencySabbath = await fetchSabbathSchoolRssFeeds(2200, { maxWatchChecks: 8 }).catch(
+        () => [] as ChristianShort[]
+      );
+      if (emergencySabbath.length > 0) {
+        if (cachedCatalog) {
+          cachedCatalog.items = mergeIntoCatalogPool(emergencySabbath, cachedCatalog.items);
+        }
+        eligibleRecycled = emergencySabbath
+          .filter((item) => item.category === 'escola_sabatina' && !sliceIds.has(item.id))
+          .sort((a, b) => (recencyRank.get(b.id) ?? 0) - (recencyRank.get(a.id) ?? 0))
+          .slice(0, 12);
+      }
+    }
+
     for (const recycledItem of eligibleRecycled) {
       sliceIds.add(recycledItem.id);
       leanFeedItems.push(recycledItem);
@@ -4487,7 +4503,18 @@ export async function getMoreChristianShorts(options: {
         pushFallbackItem(item);
       }
     }
-    if (validCat && fresh.length < 8) {
+    if (
+      validCat &&
+      fresh.length < 8 &&
+      !(
+        validCat === 'escola_sabatina' &&
+        fresh.length === 0 &&
+        (cachedCatalog?.items.some(
+          (item) => item.category === 'escola_sabatina' && isCurrentDayEligibleItem(item)
+        ) ??
+          false)
+      )
+    ) {
       const targetWaveCats: ContentCategory[] = [validCat, validCat, validCat] as ContentCategory[];
       const secondWave = await Promise.allSettled(
         targetWaveCats.map((cat) => fetchCategoryDiscoveryPage('', cat, state))
@@ -4519,14 +4546,14 @@ export async function getMoreChristianShorts(options: {
   );
 
   // Rule-preserving anti-empty safeguard when paginating a category with all unseen items consumed
-  if (safeFresh.length === 0 && cachedCatalog) {
+  if (safeFresh.length === 0) {
     const excludeOrderList = options.excludeIds ?? [];
     const recencyRank = new Map<string, number>();
     excludeOrderList.forEach((id, idx) => recencyRank.set(id, idx));
     const fallbackCats: ContentCategory[] = validCat
       ? [validCat]
       : ['pregacoes', 'shorts', 'escola_sabatina', 'louvores', 'testemunhos'];
-    const recycled = cachedCatalog.items
+    const recycled = (cachedCatalog?.items ?? [])
       .filter((item) => {
         if (!fallbackCats.includes(item.category)) return false;
         if (isUpcomingOrPremiereEntry(item.title, item.description, item.publishedAt)) return false;
@@ -4541,7 +4568,19 @@ export async function getMoreChristianShorts(options: {
       })
       .sort((a, b) => (recencyRank.get(b.id) ?? 0) - (recencyRank.get(a.id) ?? 0))
       .slice(0, 14);
-    safeFresh = await filterOutUpcomingUnverifiedItems(recycled, { maxChecks: 20 });
+    if (recycled.length > 0) {
+      safeFresh = await filterOutUpcomingUnverifiedItems(recycled, { maxChecks: 20 });
+    } else if (validCat === 'escola_sabatina') {
+      const emergencySabbath = await fetchSabbathSchoolRssFeeds(2200, { maxWatchChecks: 10 }).catch(
+        () => [] as ChristianShort[]
+      );
+      if (emergencySabbath.length > 0) {
+        if (cachedCatalog) {
+          cachedCatalog.items = mergeIntoCatalogPool(emergencySabbath, cachedCatalog.items);
+        }
+        safeFresh = emergencySabbath.slice(0, 14);
+      }
+    }
   }
 
   const diverse = buildDiverseFeed(safeFresh, true, effectiveSeed);

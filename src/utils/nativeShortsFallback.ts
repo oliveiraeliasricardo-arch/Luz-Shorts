@@ -156,6 +156,8 @@ function getNativeDiscoveryQueries(cat: ContentCategory): string[] {
     `pr dudu batista ${wd} ${dd}/${mm}`,
     `pr diego trindade licao jovem ${wd}`,
     `pr samuel camilo ${wd} ${dd} de ${mes}`,
+    `pr stina licoes da biblia ${wd} ${dd}`,
+    `safeliz pr helio carnassale ${wd} ${dd}.${mm}`,
     `pr arilton licao ${wd} ${dd}/${mm}`,
     `pr paulo dresch escola sabatina ${wd} ${dd}/${mm}`,
     `pr samuel ramos licao ${wd} ${dd}/${mm}`,
@@ -301,9 +303,12 @@ export async function fetchShortsOnNativeDevice(
   if (pageIndex === 0) {
     requests.push(fetchFastBootstrapRssWithAdapter((url) => nativeFetchText(url, 1500)));
     requests.push(fetchCuratedRssWithAdapter((url) => nativeFetchText(url, rssTimeoutMs), archivePage));
-  } else if (pageIndex <= 2) {
+  } else if (pageIndex <= 2 || targetCategory === 'escola_sabatina') {
     requests.push(
-      fetchCuratedRssWithAdapter((url) => nativeFetchText(url, rssTimeoutMs), archivePage)
+      fetchCuratedRssWithAdapter(
+        (url) => nativeFetchText(url, rssTimeoutMs),
+        targetCategory === 'escola_sabatina' ? 0 : archivePage
+      )
     );
   }
 
@@ -385,30 +390,39 @@ export async function fetchShortsOnNativeDevice(
   const unseenItems = allCompliant.filter((item) => !excludeSet.has(item.id));
 
   // Rule-preserving anti-empty safeguard on native APK:
-  // On 'all' feed, keep unseen videos pure unless zero unseen remain;
+  // On 'all' feed, keep unseen videos pure ahead while always keeping compliant today's escola_sabatina at tail;
   // on explicit category tabs, recycle only if that tab has zero unseen videos.
   const recencyRank = new Map<string, number>();
   excludeIds.forEach((id, idx) => recencyRank.set(id, idx));
-  const checkCats: ContentCategory[] =
-    targetCategory && targetCategory !== 'all'
-      ? [targetCategory]
-      : unseenItems.length === 0
-        ? ['pregacoes', 'shorts', 'escola_sabatina', 'louvores', 'testemunhos', 'feliz7play']
-        : [];
+  const isExplicitCategory = Boolean(targetCategory) && targetCategory !== 'all';
+  const checkCats: ContentCategory[] = isExplicitCategory
+    ? [targetCategory as ContentCategory]
+    : unseenItems.length === 0
+      ? ['pregacoes', 'shorts', 'escola_sabatina', 'louvores', 'testemunhos', 'feliz7play']
+      : ['escola_sabatina'];
   const sliceIds = new Set(unseenItems.map((i) => i.id));
+  const tailReserve: ChristianShort[] = [];
   for (const cat of checkCats) {
     if (unseenItems.some((i) => i.category === cat)) continue;
     const recycled = allCompliant
       .filter((i) => i.category === cat && !sliceIds.has(i.id))
       .sort((a, b) => (recencyRank.get(b.id) ?? 0) - (recencyRank.get(a.id) ?? 0))
-      .slice(0, 10);
+      .slice(0, 12);
     for (const rItem of recycled) {
       sliceIds.add(rItem.id);
-      unseenItems.push(rItem);
+      if (isExplicitCategory || unseenItems.length === 0) {
+        unseenItems.push(rItem);
+      } else {
+        tailReserve.push(rItem);
+      }
     }
   }
 
-  const diverseItems = buildDiverseFeed(unseenItems, true || forceRefresh, seed);
+  const diversePrimary = buildDiverseFeed(unseenItems, true || forceRefresh, seed);
+  const diverseItems =
+    tailReserve.length > 0
+      ? [...diversePrimary, ...buildDiverseFeed(tailReserve, true, seed)]
+      : diversePrimary;
   return formatFilteredResponse(
     diverseItems,
     'curated_rss',

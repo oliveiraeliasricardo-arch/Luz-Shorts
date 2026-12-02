@@ -106,6 +106,13 @@ export const ADVENTIST_CHANNELS: CuratedChannelSpec[] = [
     allowInCategories: ['escola_sabatina'],
   },
   {
+    id: 'UCHVEriBiR8qQxrk-p47LweQ',
+    title: 'Neumoel Stina (Pastor Stina)',
+    doctrineScope: 'adventista',
+    defaultCategory: 'escola_sabatina',
+    allowInCategories: ['escola_sabatina', 'pregacoes'],
+  },
+  {
     id: 'UCyMzbdHJXABTxcHV7CHmKkQ',
     title: 'Adventismo Vivo',
     doctrineScope: 'adventista',
@@ -1241,12 +1248,21 @@ export function isCurrentSabbathSchoolLessonForToday(
 
   const datesInTitle = extractDatesFromTitle(foldedTitle);
   if (datesInTitle.length > 0) {
-    const allMatchToday = datesInTitle.every(
-      (d) =>
-        d.day === today.day &&
-        d.month === today.month &&
-        (d.year === undefined || d.year === today.year)
-    );
+    const prevMonth = today.month === 1 ? 12 : today.month - 1;
+    const isFreshSameDayUpload = ageDays !== null && ageDays >= -0.5 && ageDays <= 1.25;
+    const allMatchToday = datesInTitle.every((d) => {
+      if (d.day !== today.day) return false;
+      if (d.year !== undefined && d.year !== today.year) return false;
+      if (d.month === today.month) return true;
+      // Handle occasional uploader month-rollover typo (e.g. "Quarta, 02 de Novembro" uploaded Dec 2)
+      return (
+        isFreshSameDayUpload &&
+        today.day <= 5 &&
+        d.month === prevMonth &&
+        weekdaysInTitle.size === 1 &&
+        weekdaysInTitle.has(today.weekdayIdx)
+      );
+    });
     if (!allMatchToday) {
       return false;
     }
@@ -1274,6 +1290,7 @@ const VERIFIED_ADVENTIST_PASTOR_CHANNEL_IDS = new Set([
   'UCZ5izlUsz7UpZnQOcxN4_dQ', // Pr Samuel Ramos
   'UCs5jiNO6fntcZcCn7sUO6VA', // Pastor Bullón em Português - Canal Oficial
   'UCHtEWyMDduwhd7XX4jptzkg', // Leandro Quadros
+  'UCHVEriBiR8qQxrk-p47LweQ', // Neumoel Stina (Pastor Stina)
 ]);
 
 const OFFICIAL_IASD_PASTOR_PROGRAM_CHANNEL_IDS = new Set([
@@ -2280,8 +2297,12 @@ export async function fetchFastBootstrapRssWithAdapter(
       continue;
     }
     const matching = ALL_CURATED_CHANNELS.filter((c) => c.defaultCategory === cat);
-    const limit = cat === 'pregacoes' || cat === 'louvores' ? 2 : 1;
-    for (const spec of matching.slice(0, limit)) {
+    const orderedMatching =
+      cat === 'escola_sabatina'
+        ? matching.filter((c) => c.id !== 'UCLb09BPgh7xrswJRgYQthuw')
+        : matching;
+    const limit = cat === 'escola_sabatina' ? 5 : cat === 'pregacoes' || cat === 'louvores' ? 2 : 1;
+    for (const spec of orderedMatching.slice(0, limit)) {
       if (addedChannelIds.has(spec.id)) continue;
       addedChannelIds.add(spec.id);
       const url = `https://www.youtube.com/feeds/videos.xml?channel_id=${spec.id}`;

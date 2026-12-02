@@ -151,37 +151,43 @@ function ensureNonEmptyCategories(
   compliantSource: ChristianShort[],
   seenIds: string[],
   targetCategory?: ShortCategory
-): ChristianShort[] {
+): { primaryItems: ChristianShort[]; tailReserveItems: ChristianShort[] } {
   const recencyRank = new Map<string, number>();
   seenIds.forEach((id, idx) => recencyRank.set(id, idx));
 
-  const checkCats: ContentCategory[] =
-    targetCategory && targetCategory !== 'all' && targetCategory !== 'salvos'
-      ? [targetCategory]
-      : unseenFresh.length === 0
-      ? MAIN_ALL_CATEGORIES
-      : [];
-
-  if (checkCats.length === 0) {
-    return unseenFresh;
-  }
+  const isExplicitCategory =
+    Boolean(targetCategory) && targetCategory !== 'all' && targetCategory !== 'salvos';
+  const checkCats: ContentCategory[] = isExplicitCategory
+    ? [targetCategory as ContentCategory]
+    : unseenFresh.length === 0
+    ? MAIN_ALL_CATEGORIES
+    : ['escola_sabatina'];
 
   const resultIds = new Set(unseenFresh.map((i) => i.id));
-  const additions: ChristianShort[] = [];
+  const primaryAdditions: ChristianShort[] = [];
+  const tailReserveItems: ChristianShort[] = [];
 
   for (const cat of checkCats) {
     if (unseenFresh.some((i) => i.category === cat)) continue;
     const recycled = compliantSource
       .filter((item) => item.category === cat && !resultIds.has(item.id))
       .sort((a, b) => (recencyRank.get(b.id) ?? 0) - (recencyRank.get(a.id) ?? 0))
-      .slice(0, cat === 'escola_sabatina' ? 10 : 12);
+      .slice(0, 12);
     for (const rItem of recycled) {
       resultIds.add(rItem.id);
-      additions.push(rItem);
+      if (isExplicitCategory || unseenFresh.length === 0) {
+        primaryAdditions.push(rItem);
+      } else {
+        tailReserveItems.push(rItem);
+      }
     }
   }
 
-  return additions.length > 0 ? [...unseenFresh, ...additions] : unseenFresh;
+  return {
+    primaryItems:
+      primaryAdditions.length > 0 ? [...unseenFresh, ...primaryAdditions] : unseenFresh,
+    tailReserveItems,
+  };
 }
 
 function prioritizeAndShuffleFeed(
@@ -198,13 +204,16 @@ function prioritizeAndShuffleFeed(
     priorSurfacedIds,
     seenTitleKeys
   );
-  const withSafeguard = ensureNonEmptyCategories(
+  const { primaryItems, tailReserveItems } = ensureNonEmptyCategories(
     unseenFresh,
     [...source, ...backupPool].filter(isCurrentDayPlayableItem),
     seenIds,
     targetCategory
   );
-  return buildDiverseFeed(withSafeguard, true);
+  const diversePrimary = buildDiverseFeed(primaryItems, true);
+  return tailReserveItems.length > 0
+    ? [...diversePrimary, ...buildDiverseFeed(tailReserveItems, true)]
+    : diversePrimary;
 }
 
 function extractSessionTopIds(items: ChristianShort[]): string[] {
@@ -716,6 +725,7 @@ export function App() {
   const allShortsRef = useRef<ChristianShort[]>(allShorts);
   const visibleShortsRef = useRef<ChristianShort[]>([]);
   const activeIndexRef = useRef<number>(activeIndex);
+  const activeCategoryRef = useRef<ShortCategory>(activeCategory);
   const hasMoreByCategoryRef = useRef<Record<string, boolean>>(hasMoreByCategory);
   const prevActiveShortRef = useRef<ChristianShort | undefined>(undefined);
   const categoryCursorsRef = useRef<Record<string, string | null>>({});
@@ -731,6 +741,7 @@ export function App() {
   const hiddenAtRef = useRef<number | null>(null);
 
   activeIndexRef.current = activeIndex;
+  activeCategoryRef.current = activeCategory;
   hasMoreByCategoryRef.current = hasMoreByCategory;
   savedShortsByIdRef.current = savedShortsById;
 
@@ -1192,14 +1203,20 @@ export function App() {
         lastSessionTopRef.current,
         seenTitleKeysRef.current
       );
-      const safeItems = ensureNonEmptyCategories(
+      const { primaryItems, tailReserveItems } = ensureNonEmptyCategories(
         unseenFresh,
-        [...playableOnly, ...compliantBackupRef.current].filter(isCurrentDayPlayableItem),
+        [...playableOnly, ...allShortsRef.current, ...compliantBackupRef.current].filter(
+          isCurrentDayPlayableItem
+        ),
         seenIdsRef.current,
         targetCat
       );
-      const items = buildDiverseFeed(safeItems, true);
-      const nextSessionTop = extractSessionTopIds(items);
+      const diversePrimary = buildDiverseFeed(primaryItems, true);
+      const items =
+        tailReserveItems.length > 0
+          ? [...diversePrimary, ...buildDiverseFeed(tailReserveItems, true)]
+          : diversePrimary;
+      const nextSessionTop = extractSessionTopIds(diversePrimary);
       return { items, nextSessionTop };
     },
     [rememberCompliantItems]
@@ -1211,7 +1228,10 @@ export function App() {
       forceRefresh: boolean,
       preserveActivePlayback: boolean
     ) => {
-      const { items: orderedItems, nextSessionTop } = orderResponseItems(data.items);
+      const { items: orderedItems, nextSessionTop } = orderResponseItems(
+        data.items,
+        activeCategoryRef.current
+      );
       persistNextSessionTopIds(nextSessionTop, false);
 
       let items = orderedItems;
@@ -1734,6 +1754,7 @@ export function App() {
       feliz7play: [],
     };
     const todosItems: ChristianShort[] = [];
+    const seenFallbackTodos: ChristianShort[] = [];
     const lookupById = new Map<string, ChristianShort>();
 
     for (const item of queryFiltered) {
@@ -1745,8 +1766,19 @@ export function App() {
       if (isPinned) {
         todosItems.unshift(item);
       } else if (allowFelizInSearch || item.category !== 'feliz7play') {
-        todosItems.push(item);
+        if (
+          !allowFelizInSearch &&
+          item.category === 'escola_sabatina' &&
+          seenIdsSetRef.current.has(item.id)
+        ) {
+          seenFallbackTodos.push(item);
+        } else {
+          todosItems.push(item);
+        }
       }
+    }
+    if (todosItems.length === 0 && seenFallbackTodos.length > 0) {
+      todosItems.push(...seenFallbackTodos);
     }
 
     const savedItems: ChristianShort[] = [];
@@ -1823,7 +1855,7 @@ export function App() {
     if (isLiveSearch && (!searchHasMore || !searchCursor)) {
       return;
     }
-    if (!isLiveSearch && !categoryHasMore) {
+    if (!isLiveSearch && !categoryHasMore && visibleShortsRef.current.length > 0) {
       return;
     }
 
@@ -1994,13 +2026,20 @@ export function App() {
             surfacedListForFilter,
             seenTitleKeysRef.current
           );
-          const safeTail = ensureNonEmptyCategories(
-            tailUnseenCombined,
-            [...playableIncoming, ...compliantBackupRef.current].filter(isCurrentDayPlayableItem),
-            seenIdsRef.current,
-            activeCategory
-          );
-          const nextAll = [...headList, ...buildDiverseFeed(safeTail, true)];
+          const { primaryItems: safeTailPrimary, tailReserveItems: safeTailReserve } =
+            ensureNonEmptyCategories(
+              tailUnseenCombined,
+              [...playableIncoming, ...prev, ...compliantBackupRef.current].filter(
+                isCurrentDayPlayableItem
+              ),
+              seenIdsRef.current,
+              activeCategory
+            );
+          const nextAll = [
+            ...headList,
+            ...buildDiverseFeed(safeTailPrimary, true),
+            ...(safeTailReserve.length > 0 ? buildDiverseFeed(safeTailReserve, true) : []),
+          ];
           allShortsRef.current = nextAll;
           writeCachedFeedSnapshot(
             nextAll,
@@ -2016,7 +2055,14 @@ export function App() {
           ...prev,
           [activeCategory]: nextHasMore,
         }));
-        if (freshCount === 0 && nextHasMore && emptyRetryCountRef.current < 4) {
+        const isBoundedDailySabbath =
+          activeCategory === 'escola_sabatina' && playableIncoming.length > 0;
+        if (
+          freshCount === 0 &&
+          !isBoundedDailySabbath &&
+          nextHasMore &&
+          emptyRetryCountRef.current < 4
+        ) {
           emptyRetryCountRef.current += 1;
           setPaginationRetryTick((t) => t + 1);
         } else {
@@ -2077,6 +2123,10 @@ export function App() {
   useEffect(() => {
     if (loading || isRefreshing || isCatalogFetchInFlightRef.current || activeCategory === 'salvos') return;
     if (trimmedSubmittedSearch.length >= 2) return;
+    const isDailySabbathSettled =
+      activeCategory === 'escola_sabatina' &&
+      visibleShorts.length > 0 &&
+      fetchedCategoryBatchRef.current.has('escola_sabatina');
     const needsCategoryWarmup =
       !trimmedSubmittedSearch &&
       activeCategory !== 'all' &&
@@ -2088,12 +2138,13 @@ export function App() {
       allBalanceRetryCountRef.current < 3;
     const lowStockInCategory =
       !trimmedSubmittedSearch &&
+      !isDailySabbathSettled &&
       (unseenStockSummary.unseenCount < 25 || needsAllDiversification);
     if (
       visibleShorts.length === 0 ||
       needsCategoryWarmup ||
       lowStockInCategory ||
-      activeIndex >= visibleShorts.length - 6
+      (!isDailySabbathSettled && activeIndex >= visibleShorts.length - 6)
     ) {
       if (needsCategoryWarmup) {
         fetchedCategoryBatchRef.current.add(activeCategory);
@@ -2323,15 +2374,23 @@ export function App() {
     if (
       activeIndex >= 2 &&
       !trimmedSubmittedSearch &&
-      activeCategory !== 'salvos'
+      activeCategory !== 'salvos' &&
+      !(activeCategory === 'escola_sabatina' && visibleShorts.length <= 12)
     ) {
       const keepPrevId = visibleShorts[activeIndex - 1]?.id;
       const keepActiveId = activeShort.id;
+      const sabbathRemainingCount = allShortsRef.current.filter(
+        (i) => i.category === 'escola_sabatina'
+      ).length;
       const dropIds = new Set(
         visibleShorts
           .slice(0, activeIndex - 1)
+          .filter(
+            (item) =>
+              item.id !== pinnedVideoIdRef.current &&
+              !(item.category === 'escola_sabatina' && sabbathRemainingCount <= 12)
+          )
           .map((item) => item.id)
-          .filter((id) => id !== pinnedVideoIdRef.current)
       );
       if (dropIds.size > 0) {
         pruneTimer = window.setTimeout(() => {
@@ -3159,11 +3218,13 @@ export function App() {
                             Tentar novamente
                           </button>
                         </div>
-                      ) : isSearching ? (
+                      ) : isSearching || isRefreshing || (isLoadingMore && visibleShorts.length === 0) ? (
                         <div className="w-full h-full flex flex-col items-center justify-center gap-3 text-zinc-300 px-6 text-center">
                           <CrossSpinner className="w-7 h-7 text-white" />
                           <p className="text-sm font-medium">
-                            Buscando vídeos no YouTube...
+                            {isSearching
+                              ? 'Buscando vídeos no YouTube...'
+                              : 'Carregando vídeos selecionados...'}
                           </p>
                         </div>
                       ) : (
