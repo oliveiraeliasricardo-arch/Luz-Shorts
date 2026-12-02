@@ -168,7 +168,7 @@ async function syncPrefsToServiceWorker(
       | null;
     if (regWithSync?.periodicSync?.register) {
       await regWithSync.periodicSync.register('gracaplay-new-videos', {
-        minInterval: 60 * 60 * 1000,
+        minInterval: 5 * 60 * 1000,
       });
     }
   } catch {

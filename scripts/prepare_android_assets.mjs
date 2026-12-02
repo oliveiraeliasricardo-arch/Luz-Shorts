@@ -283,7 +283,7 @@ public class VideoCheckReceiver extends BroadcastReceiver {
   private static final String ACTION_CHECK = "${packageName}.ACTION_CHECK_NEW_VIDEOS";
   private static final int ALARM_REQUEST_CODE = 7701;
   private static final int JOB_ID = 7702;
-  private static final long CHECK_INTERVAL_MS = 15L * 60L * 1000L;
+  public static final long CHECK_INTERVAL_MS = 5L * 60L * 1000L;
   private static final long MAX_VIDEO_AGE_MS = 72L * 60L * 60L * 1000L;
   public static final String KEY_LAST_CHECK_AT = "lastCheckAtMs";
   public static final ExecutorService EXECUTOR = Executors.newFixedThreadPool(4);
@@ -313,12 +313,15 @@ public class VideoCheckReceiver extends BroadcastReceiver {
       try {
         JobScheduler js = (JobScheduler) appCtx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
         if (js != null && js.getPendingJob(JOB_ID) == null) {
+          long jobPeriodMs = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N)
+            ? Math.max(JobInfo.getMinPeriodMillis(), CHECK_INTERVAL_MS)
+            : Math.max(15L * 60L * 1000L, CHECK_INTERVAL_MS);
           JobInfo job = new JobInfo.Builder(
             JOB_ID,
             new ComponentName(appCtx, VideoCheckJobService.class)
           )
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-            .setPeriodic(CHECK_INTERVAL_MS)
+            .setPeriodic(jobPeriodMs)
             .setPersisted(true)
             .build();
           js.schedule(job);
@@ -433,7 +436,7 @@ public class VideoCheckReceiver extends BroadcastReceiver {
     return true;
   }
 
-  private static void checkAndNotify(Context context, boolean forceTest) {
+  private static synchronized void checkAndNotify(Context context, boolean forceTest) {
     SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
     if (!forceTest && !prefs.getBoolean("enabled", false)) {
       return;
@@ -1063,7 +1066,7 @@ public class MainActivity extends BridgeActivity {
     if (prefs.getBoolean("enabled", false)) {
       VideoCheckReceiver.schedulePeriodic(this);
       long lastCheckAt = prefs.getLong(VideoCheckReceiver.KEY_LAST_CHECK_AT, 0L);
-      if (System.currentTimeMillis() - lastCheckAt >= 15L * 60L * 1000L) {
+      if (System.currentTimeMillis() - lastCheckAt >= VideoCheckReceiver.CHECK_INTERVAL_MS) {
         VideoCheckReceiver.warmOrCheckAsync(this, false);
       }
     }

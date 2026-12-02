@@ -509,7 +509,7 @@ export function initializePushNotifier(fetcher: () => Promise<ChristianShort[]>)
     checkIntervalHandle = null;
   }
 
-  // Seed baseline / check shortly after boot, then check every 15 minutes
+  // Seed baseline / check shortly after boot, then check every 5 minutes
   setTimeout(() => {
     void checkAndNotifyNewVideos().catch(() => {});
   }, 15_000);
