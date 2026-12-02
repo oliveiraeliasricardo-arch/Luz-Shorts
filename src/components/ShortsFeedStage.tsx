@@ -594,8 +594,8 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         }
 
         hasEnteredPlayableStateRef.current = wasPrimed;
-        hasPlayedCurrentVideoRef.current = wasPrimed;
-        setIsVideoVisible(wasPrimed);
+        hasPlayedCurrentVideoRef.current = false;
+        setIsVideoVisible(false);
         setShowBufferingSpinner(!wasPrimed);
 
         try {
@@ -620,7 +620,15 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
           }
           if (st !== 1) {
             standbyPlayer.playVideo();
+            if (wasPrimed) {
+              midBufferTimerRef.current = window.setTimeout(() => {
+                midBufferTimerRef.current = null;
+                if (activeVideoIdRef.current !== videoId || hasPlayedCurrentVideoRef.current) return;
+                setShowBufferingSpinner(true);
+              }, 240);
+            }
           } else {
+            hasPlayedCurrentVideoRef.current = true;
             setIsPlaying(true);
             setIsVideoVisible(true);
             setShowBufferingSpinner(false);
@@ -681,8 +689,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         const st = p.getPlayerState();
         const lid = p.getVideoData?.()?.video_id;
         const matchesActive = lid ? lid === activeVideoId : true;
-        alreadyPlayingThisVideo =
-          (matchesActive && st === 1) || hasPlayedCurrentVideoRef.current;
+        alreadyPlayingThisVideo = matchesActive && st === 1;
         if (alreadyPlayingThisVideo) {
           onVideoPlaybackStartedRef.current?.(activeVideoId);
         }
@@ -691,6 +698,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       // Ignore transient state errors
     }
 
+    const hasPendingPrimedGrace = Boolean(midBufferTimerRef.current);
     hasPlayedCurrentVideoRef.current = alreadyPlayingThisVideo;
     setIsVideoVisible(alreadyPlayingThisVideo);
     setIsPlaying(alreadyPlayingThisVideo);
@@ -699,7 +707,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     setScrubSeconds(null);
     isScrubbingRef.current = false;
     seekGraceRef.current = null;
-    setShowBufferingSpinner(Boolean(activeVideoId) && !alreadyPlayingThisVideo);
+    setShowBufferingSpinner(Boolean(activeVideoId) && !alreadyPlayingThisVideo && !hasPendingPrimedGrace);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeVideoId]);
 
@@ -2540,8 +2548,8 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
                 className="absolute inset-0 z-10 w-full h-full cursor-pointer focus:outline-none"
               />
 
-              {/* Transparent Cross loading/buffering spinner while video decodes or re-buffers */}
-              {isCurrent && (!isVideoVisible || showBufferingSpinner) && !hasError && !isActivelyDisplaced && !isDocPipActive && !feedbackState && (
+              {/* Cross loading spinner while video initializes behind poster (never overlaps YouTube's own spinner) */}
+              {isCurrent && !isVideoVisible && showBufferingSpinner && !hasError && !isActivelyDisplaced && !isDocPipActive && !feedbackState && (
                 <div
                   aria-hidden="true"
                   className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-transparent"
