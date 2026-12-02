@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -677,8 +677,9 @@ export function App() {
     direction: -1 | 1;
     nonce: number;
   } | null>(null);
-  const [emptyDragX, setEmptyDragX] = useState(0);
+  const [emptyPreviewDir, setEmptyPreviewDir] = useState<-1 | 1 | null>(null);
   const [isEmptyDragging, setIsEmptyDragging] = useState(false);
+  const [exitConfirmVisible, setExitConfirmVisible] = useState(false);
   const [viewportOrientation, setViewportOrientation] = useState(() =>
     getViewportOrientationState()
   );
@@ -712,8 +713,16 @@ export function App() {
 
   const feedRef = useRef<HTMLDivElement | null>(null);
   const emptyStageRef = useRef<HTMLDivElement | null>(null);
+  const emptyTrackRef = useRef<HTMLDivElement | null>(null);
+  const emptyDragOffsetRef = useRef<number>(0);
+  const emptyDragRafRef = useRef<number | null>(null);
+  const emptyIsDraggingRef = useRef<boolean>(false);
+  const emptyPreviewDirRef = useRef<-1 | 1 | null>(null);
   const mobileFilterTabRefs = useRef<Partial<Record<ShortCategory, HTMLButtonElement | null>>>({});
   const categoryBannerTimerRef = useRef<number | null>(null);
+  const exitConfirmDeadlineRef = useRef<number>(0);
+  const exitConfirmTimerRef = useRef<number | null>(null);
+  const allowBrowserExitRef = useRef<boolean>(false);
   const seenIdsRef = useRef<string[]>(
     readStoredIdList(SEEN_STORAGE_KEY, LEGACY_SEEN_STORAGE_KEY)
   );
@@ -2631,6 +2640,175 @@ export function App() {
     (Boolean(error) && visibleShorts.length === 0) ||
     visibleShorts.length === 0;
 
+  const shareTargetRef = useRef<ChristianShort | null>(shareTarget);
+  const notifModalOpenRef = useRef<boolean>(notifModalOpen);
+  const mobileSearchOpenRef = useRef<boolean>(mobileSearchOpen);
+  const isSearchActiveRef = useRef<boolean>(isSearchActive);
+  const searchViewModeRef = useRef<'results' | 'player'>(searchViewMode);
+  const handleClearSearchRef = useRef(handleClearSearch);
+  const handleSelectCategoryRef = useRef(handleSelectCategory);
+
+  shareTargetRef.current = shareTarget;
+  notifModalOpenRef.current = notifModalOpen;
+  mobileSearchOpenRef.current = mobileSearchOpen;
+  isSearchActiveRef.current = isSearchActive;
+  searchViewModeRef.current = searchViewMode;
+  handleClearSearchRef.current = handleClearSearch;
+  handleSelectCategoryRef.current = handleSelectCategory;
+
+  const dismissExitConfirmToast = useCallback(() => {
+    exitConfirmDeadlineRef.current = 0;
+    if (exitConfirmTimerRef.current) {
+      window.clearTimeout(exitConfirmTimerRef.current);
+      exitConfirmTimerRef.current = null;
+    }
+    setExitConfirmVisible(false);
+  }, []);
+
+  const handleDeviceBack = useCallback((): 'handled' | 'exit' => {
+    if (notifModalOpenRef.current) {
+      setNotifModalOpen(false);
+      return 'handled';
+    }
+    if (shareTargetRef.current) {
+      setShareTarget(null);
+      return 'handled';
+    }
+    if (mobileSearchOpenRef.current) {
+      setMobileSearchOpen(false);
+      return 'handled';
+    }
+    if (isSearchActiveRef.current && searchViewModeRef.current === 'player') {
+      setSearchViewMode('results');
+      return 'handled';
+    }
+    if (isSearchActiveRef.current && searchViewModeRef.current === 'results') {
+      handleClearSearchRef.current();
+      return 'handled';
+    }
+    if (activeCategoryRef.current !== 'all') {
+      handleSelectCategoryRef.current('all');
+      return 'handled';
+    }
+
+    const now = Date.now();
+    if (now > exitConfirmDeadlineRef.current) {
+      exitConfirmDeadlineRef.current = now + 2200;
+      setExitConfirmVisible(true);
+      if (exitConfirmTimerRef.current) {
+        window.clearTimeout(exitConfirmTimerRef.current);
+      }
+      exitConfirmTimerRef.current = window.setTimeout(() => {
+        exitConfirmTimerRef.current = null;
+        setExitConfirmVisible(false);
+      }, 2200);
+      return 'handled';
+    }
+
+    dismissExitConfirmToast();
+    return 'exit';
+  }, [dismissExitConfirmToast]);
+
+  const armBrowserBackGuard = useCallback(() => {
+    if (typeof window === 'undefined' || isNativeCapacitorApp() || allowBrowserExitRef.current) {
+      return;
+    }
+    try {
+      const currentState = window.history.state as { gracaplayTrap?: string } | null;
+      if (currentState?.gracaplayTrap === 'guard') {
+        return;
+      }
+      const currentUrl = window.location.href;
+      if (currentState?.gracaplayTrap !== 'root') {
+        window.history.replaceState({ gracaplayTrap: 'root' }, '', currentUrl);
+      }
+      window.history.pushState({ gracaplayTrap: 'guard' }, '', currentUrl);
+    } catch {
+      // Ignore History API restrictions
+    }
+  }, []);
+
+  useEffect(() => {
+    const win = window as unknown as {
+      __gracaplayHandleBack?: () => 'handled' | 'exit';
+    };
+    win.__gracaplayHandleBack = handleDeviceBack;
+
+    if (isNativeCapacitorApp()) {
+      return () => {
+        if (win.__gracaplayHandleBack === handleDeviceBack) {
+          delete win.__gracaplayHandleBack;
+        }
+        if (exitConfirmTimerRef.current) {
+          window.clearTimeout(exitConfirmTimerRef.current);
+          exitConfirmTimerRef.current = null;
+        }
+      };
+    }
+
+    armBrowserBackGuard();
+
+    const handleUserActivation = () => {
+      armBrowserBackGuard();
+    };
+
+    const handlePopState = () => {
+      if (allowBrowserExitRef.current) return;
+      const outcome = handleDeviceBack();
+      if (outcome === 'handled') {
+        armBrowserBackGuard();
+      } else {
+        allowBrowserExitRef.current = true;
+        try {
+          window.history.back();
+        } catch {
+          // Ignore
+        }
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    window.addEventListener('pointerdown', handleUserActivation, { passive: true });
+    window.addEventListener('touchstart', handleUserActivation, { passive: true });
+    window.addEventListener('keydown', handleUserActivation, { passive: true });
+
+    return () => {
+      if (win.__gracaplayHandleBack === handleDeviceBack) {
+        delete win.__gracaplayHandleBack;
+      }
+      if (exitConfirmTimerRef.current) {
+        window.clearTimeout(exitConfirmTimerRef.current);
+        exitConfirmTimerRef.current = null;
+      }
+      window.removeEventListener('popstate', handlePopState);
+      window.removeEventListener('pointerdown', handleUserActivation);
+      window.removeEventListener('touchstart', handleUserActivation);
+      window.removeEventListener('keydown', handleUserActivation);
+    };
+  }, [armBrowserBackGuard, handleDeviceBack]);
+
+  useEffect(() => {
+    if (
+      notifModalOpen ||
+      shareTarget ||
+      mobileSearchOpen ||
+      isSearchActive ||
+      activeCategory !== 'all'
+    ) {
+      dismissExitConfirmToast();
+      armBrowserBackGuard();
+    }
+  }, [
+    notifModalOpen,
+    shareTarget,
+    mobileSearchOpen,
+    isSearchActive,
+    searchViewMode,
+    activeCategory,
+    dismissExitConfirmToast,
+    armBrowserBackGuard,
+  ]);
+
   const handleVideoPlaybackStarted = useCallback((videoId: string) => {
     setPlaybackSettledVideoId(videoId);
   }, []);
@@ -2685,11 +2863,20 @@ export function App() {
     prefetchYouTubeVideoMetadata,
   ]);
 
+  useLayoutEffect(() => {
+    if (!emptyIsDraggingRef.current && emptyTrackRef.current) {
+      emptyTrackRef.current.style.transform = 'translate3d(0px, 0, 0)';
+    }
+  }, [isEmptyDragging, stageShowsEmptyContainer, activeCategory]);
+
   // Allow horizontal category swipe/wheel/mouse-drag even when the active category has 0 videos (e.g. empty "Salvos")
   useEffect(() => {
     const el = emptyStageRef.current;
     if (!el || !stageShowsEmptyContainer || showingSearchResults || isNativePipMode) {
-      setEmptyDragX(0);
+      emptyIsDraggingRef.current = false;
+      emptyDragOffsetRef.current = 0;
+      emptyPreviewDirRef.current = null;
+      setEmptyPreviewDir(null);
       setIsEmptyDragging(false);
       return;
     }
@@ -2709,6 +2896,29 @@ export function App() {
     let mouseLastTime = 0;
     let mouseVx = 0;
     let mouseAxis: 'pending' | 'horizontal' | 'ignored' = 'pending';
+
+    const syncEmptyDragDom = () => {
+      emptyDragRafRef.current = null;
+      const offset = emptyDragOffsetRef.current;
+      if (emptyTrackRef.current) {
+        emptyTrackRef.current.style.transform = `translate3d(${offset}px, 0, 0)`;
+      }
+      const nextDir: -1 | 1 | null =
+        offset > 14 && categoryNavigation.prevItem
+          ? -1
+          : offset < -14 && categoryNavigation.nextItem
+          ? 1
+          : null;
+      if (nextDir !== emptyPreviewDirRef.current) {
+        emptyPreviewDirRef.current = nextDir;
+        setEmptyPreviewDir(nextDir);
+      }
+    };
+
+    const scheduleEmptyDragSync = () => {
+      if (emptyDragRafRef.current !== null) return;
+      emptyDragRafRef.current = window.requestAnimationFrame(syncEmptyDragDom);
+    };
 
     const computeOffset = (dx: number) => {
       const hasTarget =
@@ -2743,7 +2953,10 @@ export function App() {
       vx = 0;
       axis = 'pending';
       rawDeltaX = 0;
-      setEmptyDragX(0);
+      emptyDragOffsetRef.current = 0;
+      emptyIsDraggingRef.current = true;
+      emptyPreviewDirRef.current = null;
+      setEmptyPreviewDir(null);
       setIsEmptyDragging(true);
     };
 
@@ -2769,11 +2982,16 @@ export function App() {
       if (axis !== 'horizontal') return;
       if (Math.abs(dx) > 7) e.preventDefault();
       rawDeltaX = dx;
-      setEmptyDragX(computeOffset(dx));
+      emptyDragOffsetRef.current = computeOffset(dx);
+      scheduleEmptyDragSync();
     };
 
     const onTouchEnd = () => {
       if (startX === null) return;
+      if (emptyDragRafRef.current !== null) {
+        window.cancelAnimationFrame(emptyDragRafRef.current);
+        emptyDragRafRef.current = null;
+      }
       const wasHorizontal = axis === 'horizontal';
       const containerWidth = el.clientWidth || 360;
       const threshold = Math.max(52, Math.min(115, containerWidth * 0.16));
@@ -2781,8 +2999,11 @@ export function App() {
       startX = null;
       startY = null;
       axis = 'pending';
+      emptyIsDraggingRef.current = false;
+      emptyDragOffsetRef.current = 0;
+      emptyPreviewDirRef.current = null;
+      setEmptyPreviewDir(null);
       setIsEmptyDragging(false);
-      setEmptyDragX(0);
 
       if (!wasHorizontal) return;
       if (rawDeltaX <= -threshold || (vx < -0.32 && rawDeltaX < -22)) {
@@ -2821,6 +3042,7 @@ export function App() {
         if (Math.abs(dx) > 12 || Math.abs(dy) > 12) {
           if (Math.abs(dx) > Math.abs(dy) * 1.35) {
             mouseAxis = 'horizontal';
+            emptyIsDraggingRef.current = true;
             setIsEmptyDragging(true);
           } else {
             mouseAxis = 'ignored';
@@ -2831,11 +3053,16 @@ export function App() {
 
       if (mouseAxis !== 'horizontal') return;
       rawDeltaX = dx;
-      setEmptyDragX(computeOffset(dx));
+      emptyDragOffsetRef.current = computeOffset(dx);
+      scheduleEmptyDragSync();
     };
 
     const onPointerUp = (e: PointerEvent) => {
       if (e.pointerType !== 'mouse' || mouseStartX === null) return;
+      if (emptyDragRafRef.current !== null) {
+        window.cancelAnimationFrame(emptyDragRafRef.current);
+        emptyDragRafRef.current = null;
+      }
       const wasHorizontal = mouseAxis === 'horizontal';
       const containerWidth = el.clientWidth || 360;
       const threshold = Math.max(54, Math.min(120, containerWidth * 0.16));
@@ -2845,8 +3072,11 @@ export function App() {
       mouseAxis = 'pending';
 
       if (!wasHorizontal) return;
+      emptyIsDraggingRef.current = false;
+      emptyDragOffsetRef.current = 0;
+      emptyPreviewDirRef.current = null;
+      setEmptyPreviewDir(null);
       setIsEmptyDragging(false);
-      setEmptyDragX(0);
 
       if (rawDeltaX <= -threshold || (mouseVx < -0.35 && rawDeltaX < -24)) {
         handleStepCategory(1);
@@ -2867,6 +3097,10 @@ export function App() {
     window.addEventListener('pointercancel', onPointerUp);
 
     return () => {
+      if (emptyDragRafRef.current !== null) {
+        window.cancelAnimationFrame(emptyDragRafRef.current);
+        emptyDragRafRef.current = null;
+      }
       el.removeEventListener('wheel', onWheel);
       el.removeEventListener('touchstart', onTouchStart);
       el.removeEventListener('touchmove', onTouchMove);
@@ -2916,12 +3150,12 @@ export function App() {
           } shrink-0 z-30 bg-black/65 backdrop-blur-md border-b border-white/[0.06] px-3 items-center gap-2 safe-px`}
         >
         {mobileSearchOpen ? (
-          <div className="flex items-center gap-1.5 w-full">
+          <div className="gracaplay-view-enter flex items-center gap-1.5 w-full">
             <button
               type="button"
               onClick={handleCloseMobileSearch}
               aria-label="Voltar às categorias"
-              className="w-8 h-8 rounded-lg flex items-center justify-center text-zinc-400 hover:text-white shrink-0"
+              className="w-8 h-8 rounded-lg flex items-center justify-center text-zinc-400 hover:text-white active:scale-95 transition-all shrink-0 cursor-pointer"
             >
               <ArrowLeft className="w-4 h-4" aria-hidden="true" />
             </button>
@@ -2963,16 +3197,16 @@ export function App() {
               type="button"
               onClick={handleOpenMobileSearch}
               aria-label="Pesquisar vídeos"
-              className="w-8 h-8 rounded-lg flex items-center justify-center text-zinc-300 hover:text-white hover:bg-white/[0.06] shrink-0 transition-colors"
+              className="w-8 h-8 rounded-lg flex items-center justify-center text-zinc-300 hover:text-white hover:bg-white/[0.06] active:scale-95 shrink-0 transition-all cursor-pointer"
             >
               <Search className="w-4 h-4" aria-hidden="true" />
             </button>
             {isSearchActive && searchViewMode === 'player' ? (
-              <div className="flex items-center justify-between gap-2 flex-1 min-w-0">
+              <div className="gracaplay-view-enter flex items-center justify-between gap-2 flex-1 min-w-0">
                 <button
                   type="button"
                   onClick={handleShowSearchResultsView}
-                  className="flex items-center gap-1.5 min-w-0 text-xs font-semibold text-white bg-white/[0.06] border border-white/[0.08] px-2.5 py-1.5 rounded-lg"
+                  className="flex items-center gap-1.5 min-w-0 text-xs font-semibold text-white bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] px-2.5 py-1.5 rounded-lg active:scale-[0.98] transition-all cursor-pointer"
                 >
                   <ArrowLeft className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span className="truncate">Resultados: “{submittedSearchQuery}”</span>
@@ -2981,13 +3215,13 @@ export function App() {
                   type="button"
                   onClick={handleClearSearch}
                   aria-label="Fechar pesquisa"
-                  className="w-8 h-8 rounded-lg flex items-center justify-center text-zinc-400 hover:text-white shrink-0"
+                  className="w-8 h-8 rounded-lg flex items-center justify-center text-zinc-400 hover:text-white active:scale-95 shrink-0 transition-all cursor-pointer"
                 >
                   <X className="w-4 h-4" aria-hidden="true" />
                 </button>
               </div>
             ) : (
-              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar flex-1 min-w-0 h-full">
+              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar scroll-smooth flex-1 min-w-0 h-full">
                 {MOBILE_FILTERS.map((cat) => {
                   const isActive = activeCategory === cat.id;
                   return (
@@ -2998,7 +3232,7 @@ export function App() {
                       }}
                       type="button"
                       onClick={() => handleSelectCategory(cat.id)}
-                      className={`relative h-full px-2.5 flex items-center text-xs bg-transparent whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                      className={`relative h-full px-2.5 flex items-center text-xs bg-transparent whitespace-nowrap shrink-0 active:scale-95 transition-all cursor-pointer ${
                         isActive
                           ? 'text-white font-semibold'
                           : 'text-zinc-400 font-medium hover:text-zinc-100'
@@ -3161,24 +3395,24 @@ export function App() {
                     ref={emptyStageRef}
                     className="relative w-full h-full overflow-hidden touch-none select-none"
                   >
-                    {emptyDragX > 14 && categoryNavigation.prevItem && (
-                      <div className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 z-30 flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-950/90 backdrop-blur-md border border-white/20 text-xs font-semibold text-white shadow-xl">
+                    {emptyPreviewDir === -1 && categoryNavigation.prevItem && (
+                      <div className="gracaplay-toast-enter pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 z-30 flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-950/90 backdrop-blur-md border border-white/20 text-xs font-semibold text-white shadow-xl">
                         <ChevronLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
                         <span className="whitespace-nowrap">{categoryNavigation.prevItem.label}</span>
                       </div>
                     )}
-                    {emptyDragX < -14 && categoryNavigation.nextItem && (
-                      <div className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 z-30 flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-950/90 backdrop-blur-md border border-white/20 text-xs font-semibold text-white shadow-xl">
+                    {emptyPreviewDir === 1 && categoryNavigation.nextItem && (
+                      <div className="gracaplay-toast-enter pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 z-30 flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-950/90 backdrop-blur-md border border-white/20 text-xs font-semibold text-white shadow-xl">
                         <span className="whitespace-nowrap">{categoryNavigation.nextItem.label}</span>
                         <ChevronRight className="w-4 h-4 shrink-0" aria-hidden="true" />
                       </div>
                     )}
-                    {Math.abs(emptyDragX) <= 14 && categorySwitchBanner && (
+                    {emptyPreviewDir === null && categorySwitchBanner && (
                       <div
                         key={categorySwitchBanner.nonce}
                         role="status"
                         aria-live="polite"
-                        className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-30"
+                        className="gracaplay-toast-enter pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-30"
                       >
                         <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-950/90 backdrop-blur-md border border-white/15 text-xs font-semibold text-white shadow-xl whitespace-nowrap">
                           {categorySwitchBanner.direction === -1 && (
@@ -3192,12 +3426,12 @@ export function App() {
                       </div>
                     )}
                     <div
-                      className={`w-full h-full ${
+                      ref={emptyTrackRef}
+                      className={`w-full h-full will-change-transform ${
                         isEmptyDragging
                           ? 'transition-none'
-                          : 'transition-transform duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)]'
+                          : 'transition-transform duration-[250ms] ease-[cubic-bezier(0.22,1,0.36,1)]'
                       }`}
-                      style={{ transform: `translate3d(${emptyDragX}px, 0, 0)` }}
                     >
                       {loading ? (
                         <div className="w-full h-full flex flex-col items-center justify-center gap-3 text-zinc-300 px-6 text-center">
@@ -3332,6 +3566,18 @@ export function App() {
             onSendTest={() => videoNotifications.sendTestNotification()}
             onOpenSystemSettings={videoNotifications.openSystemSettings}
           />
+
+          {exitConfirmVisible && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="gracaplay-toast-enter pointer-events-none fixed bottom-20 left-1/2 -translate-x-1/2 z-50 safe-pb"
+            >
+              <div className="px-4 py-2 rounded-xl bg-zinc-950/95 backdrop-blur-md border border-zinc-700/80 text-xs font-semibold text-white shadow-2xl whitespace-nowrap">
+                Toque novamente em Voltar para sair
+              </div>
+            </div>
+          )}
 
           <OfflineIndicator />
         </>

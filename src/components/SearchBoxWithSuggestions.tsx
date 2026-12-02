@@ -305,7 +305,7 @@ export const SearchBoxWithSuggestions: React.FC<SearchBoxWithSuggestionsProps> =
         <div
           role="listbox"
           aria-label="Sugestões de pesquisa"
-          className="absolute left-0 right-0 top-full mt-1.5 z-50 bg-zinc-950 border border-zinc-800 rounded-xl shadow-2xl overflow-hidden py-1.5"
+          className="gracaplay-toast-enter absolute left-0 right-0 top-full mt-1.5 z-50 bg-zinc-950 border border-zinc-800 rounded-xl shadow-2xl overflow-hidden py-1.5"
         >
           {suggestionItems.map((item, idx) => {
             const isHighlighted = idx === highlightedIndex;

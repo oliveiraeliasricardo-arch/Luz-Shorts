@@ -1028,6 +1028,7 @@ import android.util.Rational;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import androidx.activity.OnBackPressedCallback;
 import androidx.annotation.NonNull;
 import com.getcapacitor.BridgeActivity;
 
@@ -1046,10 +1047,52 @@ public class MainActivity extends BridgeActivity {
     VideoCheckReceiver.ensureChannel(this);
     captureNotificationVideoIntent(getIntent());
     configureWebViewForPip();
+    registerBackNavigationHandler();
     SharedPreferences prefs = getSharedPreferences(VideoCheckReceiver.PREFS_NAME, MODE_PRIVATE);
     if (prefs.getBoolean("enabled", false)) {
       VideoCheckReceiver.schedulePeriodic(this);
     }
+  }
+
+  private void registerBackNavigationHandler() {
+    getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+      @Override
+      public void handleOnBackPressed() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode()) {
+          moveTaskToBack(false);
+          return;
+        }
+        WebView webView = (getBridge() != null) ? getBridge().getWebView() : null;
+        if (webView == null) {
+          setEnabled(false);
+          getOnBackPressedDispatcher().onBackPressed();
+          mainHandler.postDelayed(() -> setEnabled(true), 400);
+          return;
+        }
+        final OnBackPressedCallback callback = this;
+        webView.evaluateJavascript(
+          "(function(){try{return typeof window.__gracaplayHandleBack==='function'?window.__gracaplayHandleBack():'missing';}catch(e){return 'error';}})();",
+          result -> {
+            if (result != null && result.contains("handled")) {
+              return;
+            }
+            if (result != null && result.contains("exit")) {
+              callback.setEnabled(false);
+              getOnBackPressedDispatcher().onBackPressed();
+              mainHandler.postDelayed(() -> callback.setEnabled(true), 400);
+              return;
+            }
+            if (webView.canGoBack()) {
+              webView.goBack();
+            } else {
+              callback.setEnabled(false);
+              getOnBackPressedDispatcher().onBackPressed();
+              mainHandler.postDelayed(() -> callback.setEnabled(true), 400);
+            }
+          }
+        );
+      }
+    });
   }
 
   @Override

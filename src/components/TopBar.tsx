@@ -77,7 +77,7 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
                     ? 'Notificações ativadas'
                     : 'Notificações de novos vídeos'
                 }
-                className={`relative w-8 h-8 rounded-lg flex items-center justify-center border transition-colors cursor-pointer ${
+                className={`relative w-8 h-8 rounded-lg flex items-center justify-center border active:scale-95 transition-all cursor-pointer ${
                   notificationsEnabled
                     ? 'border-white/25 bg-white/10 text-white hover:bg-white/15'
                     : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:text-white hover:bg-zinc-900'
@@ -105,7 +105,7 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
                 key={item.id}
                 type="button"
                 onClick={() => onSelectCategory(item.id)}
-                className={`relative py-2 text-sm font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 rounded-sm ${
+                className={`relative py-2 text-sm font-medium whitespace-nowrap shrink-0 active:scale-95 transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40 rounded-sm ${
                   isActive
                     ? 'text-white font-semibold'
                     : 'text-zinc-400 hover:text-zinc-100'

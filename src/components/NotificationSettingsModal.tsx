@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Bell, BellOff, BellRing, Check, Send, Smartphone, X } from 'lucide-react';
 import type { ContentCategory } from '../types/shorts';
 import type {
@@ -58,18 +58,27 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
   onSendTest,
   onOpenSystemSettings,
 }) => {
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-xs p-0 sm:p-4"
+      className="gracaplay-backdrop-enter fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-xs overscroll-contain p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="notif-modal-title"
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-md bg-zinc-950 rounded-t-3xl sm:rounded-2xl border border-zinc-800 shadow-2xl p-5 sm:p-6 space-y-5"
+        className="gracaplay-sheet-enter w-full sm:max-w-md bg-zinc-950 rounded-t-3xl sm:rounded-2xl border border-zinc-800 shadow-2xl p-5 sm:p-6 safe-pb space-y-5 max-h-[92dvh] overflow-y-auto overscroll-y-contain"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="sm:hidden w-10 h-1.5 bg-zinc-700 rounded-full mx-auto -mt-1 mb-1" />
@@ -203,7 +212,7 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
               type="button"
               disabled={isBusy || requiresIOSHomeScreen || !isSupported}
               onClick={() => void onEnable()}
-              className="w-full h-11 rounded-xl bg-white hover:bg-zinc-200 disabled:opacity-45 disabled:pointer-events-none text-black text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              className="w-full h-11 rounded-xl bg-white hover:bg-zinc-200 active:scale-[0.98] disabled:opacity-45 disabled:pointer-events-none text-black text-xs font-semibold inline-flex items-center justify-center gap-2 transition-all cursor-pointer"
             >
               <BellRing className="w-4 h-4" aria-hidden="true" />
               <span>{isBusy ? 'Ativando...' : 'Ativar notificações em segundo plano'}</span>
@@ -214,7 +223,7 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
                 type="button"
                 disabled={isBusy}
                 onClick={() => void onSendTest()}
-                className="w-full h-11 rounded-xl bg-white hover:bg-zinc-200 disabled:opacity-50 text-black text-xs font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                className="w-full h-11 rounded-xl bg-white hover:bg-zinc-200 active:scale-[0.98] disabled:opacity-50 text-black text-xs font-semibold inline-flex items-center justify-center gap-2 transition-all cursor-pointer"
               >
                 <Send className="w-4 h-4" aria-hidden="true" />
                 <span>{isBusy ? 'Enviando...' : 'Enviar notificação de teste'}</span>
@@ -223,7 +232,7 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
                 type="button"
                 disabled={isBusy}
                 onClick={() => void onDisable()}
-                className="w-full h-10 rounded-xl border border-zinc-800 bg-zinc-900/70 hover:bg-zinc-900 disabled:opacity-50 text-zinc-300 text-xs font-medium inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                className="w-full h-10 rounded-xl border border-zinc-800 bg-zinc-900/70 hover:bg-zinc-900 active:scale-[0.98] disabled:opacity-50 text-zinc-300 text-xs font-medium inline-flex items-center justify-center gap-2 transition-all cursor-pointer"
               >
                 <BellOff className="w-4 h-4" aria-hidden="true" />
                 <span>Desativar neste dispositivo</span>

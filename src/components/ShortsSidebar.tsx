@@ -125,7 +125,7 @@ export const ShortsSidebar: React.FC<ShortsSidebarProps> = React.memo(({
               key={id}
               type="button"
               onClick={() => onSelectCategory(id)}
-              className={`relative w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl text-left transition-colors cursor-pointer min-h-[46px] ${
+              className={`relative w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl text-left active:scale-[0.985] transition-all cursor-pointer min-h-[46px] ${
                 isActive
                   ? 'bg-white/[0.06] text-white'
                   : 'bg-transparent text-zinc-400 hover:bg-white/[0.03] hover:text-zinc-100'

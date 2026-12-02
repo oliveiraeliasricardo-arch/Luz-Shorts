@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Bookmark,
   ChevronLeft,
@@ -158,6 +158,15 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   const renderedIndexRef = useRef<number>(activeIndex);
   const prevFirstItemIdRef = useRef<string | null>(items[0]?.id ?? null);
   const prevRenderedVideoIdRef = useRef<string | null>(items[activeIndex]?.id ?? items[0]?.id ?? null);
+  const trackContainerRef = useRef<HTMLDivElement | null>(null);
+  const pullIndicatorRef = useRef<HTMLDivElement | null>(null);
+  const pullIconRef = useRef<SVGSVGElement | null>(null);
+  const dragRafRef = useRef<number | null>(null);
+  const isDraggingRef = useRef<boolean>(false);
+  const isActivelyDisplacedRef = useRef<boolean>(false);
+  const horizontalPreviewDirRef = useRef<-1 | 1 | null>(null);
+  const pullShowRef = useRef<boolean>(false);
+  const pullReadyRef = useRef<boolean>(false);
   const isScrubbingRef = useRef<boolean>(false);
   const seekGraceRef = useRef<{ target: number; until: number } | null>(null);
 
@@ -169,9 +178,10 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [scrubSeconds, setScrubSeconds] = useState<number | null>(null);
-  const [pullDistance, setPullDistance] = useState(0);
-  const [dragOffsetPx, setDragOffsetPx] = useState(0);
-  const [horizontalDragPx, setHorizontalDragPx] = useState(0);
+  const [showPullDragIndicator, setShowPullDragIndicator] = useState(false);
+  const [readyToRefresh, setReadyToRefresh] = useState(false);
+  const [isActivelyDisplaced, setIsActivelyDisplaced] = useState(false);
+  const [horizontalPreviewDirection, setHorizontalPreviewDirection] = useState<-1 | 1 | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isSliding, setIsSliding] = useState(false);
   const [hasError, setHasError] = useState(false);
@@ -241,7 +251,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     Math.abs(indexDeltaFromLastRender) === 1 &&
     !isListReset;
 
-  const triggerSlideWindow = useCallback((durationMs = 360) => {
+  const triggerSlideWindow = useCallback((durationMs = 260) => {
     if (slideTimerRef.current) {
       window.clearTimeout(slideTimerRef.current);
       slideTimerRef.current = null;
@@ -253,11 +263,84 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     }, durationMs);
   }, []);
 
+  const syncDragVisualsToDom = useCallback(() => {
+    dragRafRef.current = null;
+    const trackEl = trackContainerRef.current;
+    if (trackEl) {
+      trackEl.style.transform = `translate3d(${horizontalDragPxRef.current}px, calc(${
+        -activeIndexRef.current * 100
+      }% + ${dragOffsetPxRef.current}px), 0)`;
+    }
+
+    const nextDisplaced =
+      isDraggingRef.current &&
+      (Math.abs(dragOffsetPxRef.current) > 2 || Math.abs(horizontalDragPxRef.current) > 2);
+    if (nextDisplaced !== isActivelyDisplacedRef.current) {
+      isActivelyDisplacedRef.current = nextDisplaced;
+      setIsActivelyDisplaced(nextDisplaced);
+    }
+
+    const nextPreviewDir: -1 | 1 | null =
+      horizontalDragPxRef.current > 14 && prevCategoryLabelRef.current
+        ? -1
+        : horizontalDragPxRef.current < -14 && nextCategoryLabelRef.current
+        ? 1
+        : null;
+    if (nextPreviewDir !== horizontalPreviewDirRef.current) {
+      horizontalPreviewDirRef.current = nextPreviewDir;
+      setHorizontalPreviewDirection(nextPreviewDir);
+    }
+
+    const pulled = pullDistanceRef.current;
+    const nextPullShow = pulled > 14;
+    if (nextPullShow !== pullShowRef.current) {
+      pullShowRef.current = nextPullShow;
+      setShowPullDragIndicator(nextPullShow);
+    }
+    const nextPullReady = pulled >= PULL_REFRESH_THRESHOLD;
+    if (nextPullReady !== pullReadyRef.current) {
+      pullReadyRef.current = nextPullReady;
+      setReadyToRefresh(nextPullReady);
+    }
+
+    const pullEl = pullIndicatorRef.current;
+    if (pullEl && !isRefreshingRef.current) {
+      const pullTranslateY = Math.min(64, Math.round(pulled * 0.45)) - 6;
+      pullEl.style.transform = `translate3d(-50%, ${pullTranslateY}px, 0)`;
+    }
+    if (pullIconRef.current && !isRefreshingRef.current) {
+      const deg = Math.round(Math.min(1, pulled / PULL_REFRESH_THRESHOLD) * 220);
+      pullIconRef.current.style.transform = `rotate(${deg}deg)`;
+    }
+  }, []);
+
+  const scheduleDragDomSync = useCallback(() => {
+    if (dragRafRef.current !== null) return;
+    dragRafRef.current = window.requestAnimationFrame(syncDragVisualsToDom);
+  }, [syncDragVisualsToDom]);
+
+  useLayoutEffect(() => {
+    if (!isDraggingRef.current && trackContainerRef.current) {
+      trackContainerRef.current.style.transform = `translate3d(0px, calc(${-activeIndex * 100}% + 0px), 0)`;
+    }
+  }, [activeIndex, isDragging, isSliding, items.length]);
+
+  useLayoutEffect(() => {
+    if (!isDraggingRef.current && pullIndicatorRef.current) {
+      const pullY = isRefreshing ? 14 : -6;
+      pullIndicatorRef.current.style.transform = `translate3d(-50%, ${pullY}px, 0)`;
+    }
+  }, [isRefreshing, isDragging]);
+
   useEffect(() => {
     return () => {
       if (slideTimerRef.current) {
         window.clearTimeout(slideTimerRef.current);
         slideTimerRef.current = null;
+      }
+      if (dragRafRef.current !== null) {
+        window.cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = null;
       }
     };
   }, []);
@@ -1511,9 +1594,23 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       pullDistanceRef.current = 0;
       peakPullDistanceRef.current = 0;
       longPullRefreshArmedRef.current = false;
-      setPullDistance(0);
-      setDragOffsetPx(0);
-      setHorizontalDragPx(0);
+      isDraggingRef.current = true;
+      if (pullShowRef.current) {
+        pullShowRef.current = false;
+        setShowPullDragIndicator(false);
+      }
+      if (pullReadyRef.current) {
+        pullReadyRef.current = false;
+        setReadyToRefresh(false);
+      }
+      if (isActivelyDisplacedRef.current) {
+        isActivelyDisplacedRef.current = false;
+        setIsActivelyDisplaced(false);
+      }
+      if (horizontalPreviewDirRef.current !== null) {
+        horizontalPreviewDirRef.current = null;
+        setHorizontalPreviewDirection(null);
+      }
       setIsDragging(true);
     };
 
@@ -1550,9 +1647,8 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
           e.preventDefault();
         }
         rawHorizontalDeltaRef.current = deltaX;
-        const visualX = computeHorizontalVisualOffset(deltaX);
-        horizontalDragPxRef.current = visualX;
-        setHorizontalDragPx(visualX);
+        horizontalDragPxRef.current = computeHorizontalVisualOffset(deltaX);
+        scheduleDragDomSync();
         return;
       }
 
@@ -1574,8 +1670,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
           peakPullDistanceRef.current = dampedPull;
         }
         dragOffsetPxRef.current = rubberOffset;
-        setPullDistance(dampedPull);
-        setDragOffsetPx(rubberOffset);
+        scheduleDragDomSync();
         return;
       }
 
@@ -1604,8 +1699,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
             peakPullDistanceRef.current = dampedPull;
           }
           dragOffsetPxRef.current = cushionedOffset;
-          setPullDistance(dampedPull);
-          setDragOffsetPx(cushionedOffset);
+          scheduleDragDomSync();
           return;
         }
       }
@@ -1614,24 +1708,27 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         pullDistanceRef.current = 0;
         peakPullDistanceRef.current = 0;
         longPullRefreshArmedRef.current = false;
-        setPullDistance(0);
       }
 
       // Bottom of feed + dragging up: rubber-band resistance
       if (idx >= total - 1 && deltaY < 0) {
-        const rubberBottom = Math.max(-72, Math.round(deltaY * 0.28));
-        dragOffsetPxRef.current = rubberBottom;
-        setDragOffsetPx(rubberBottom);
+        dragOffsetPxRef.current = Math.max(-72, Math.round(deltaY * 0.28));
+        scheduleDragDomSync();
         return;
       }
 
       // 1:1 TikTok vertical finger tracking
       dragOffsetPxRef.current = Math.round(deltaY);
-      setDragOffsetPx(Math.round(deltaY));
+      scheduleDragDomSync();
     };
 
     const handleTouchEnd = () => {
       if (touchStartYRef.current === null) return;
+
+      if (dragRafRef.current !== null) {
+        window.cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = null;
+      }
 
       const currentOffset = dragOffsetPxRef.current;
       const currentHorizontalOffset = horizontalDragPxRef.current;
@@ -1656,12 +1753,15 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         pulled >= PULL_REFRESH_THRESHOLD ||
         (peakPulled >= PULL_REFRESH_THRESHOLD + 8 && pulled >= PULL_REFRESH_THRESHOLD - 18);
 
+      isDraggingRef.current = false;
       setIsDragging(false);
       dragOffsetPxRef.current = 0;
       horizontalDragPxRef.current = 0;
       rawHorizontalDeltaRef.current = 0;
-      setDragOffsetPx(0);
-      setHorizontalDragPx(0);
+      isActivelyDisplacedRef.current = false;
+      setIsActivelyDisplaced(false);
+      horizontalPreviewDirRef.current = null;
+      setHorizontalPreviewDirection(null);
 
       if (wasHorizontal) {
         let switched = false;
@@ -1679,7 +1779,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
           onRefreshRef.current();
         }
         if (Math.abs(currentOffset) > 2) {
-          triggerSlideWindow(280);
+          triggerSlideWindow(260);
         }
       } else if (wasLongPullArmed && metRefreshPull) {
         if (!isRefreshingRef.current) {
@@ -1687,7 +1787,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
           onRefreshRef.current();
         }
         if (Math.abs(currentOffset) > 2) {
-          triggerSlideWindow(280);
+          triggerSlideWindow(260);
         }
       } else if ((currentOffset <= -distThreshold || hasUpFlick) && idx < total - 1) {
         jumpToSlide(idx + 1);
@@ -1695,14 +1795,17 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         jumpToSlide(idx - 1);
       } else if (Math.abs(currentOffset) > 2) {
         // Cancelled drag: keep poster visible while springing back to 0px
-        triggerSlideWindow(280);
+        triggerSlideWindow(260);
       }
 
       pullDistanceRef.current = 0;
       peakPullDistanceRef.current = 0;
       longPullRefreshArmedRef.current = false;
       gestureAxisRef.current = 'pending';
-      setPullDistance(0);
+      pullShowRef.current = false;
+      pullReadyRef.current = false;
+      setShowPullDragIndicator(false);
+      setReadyToRefresh(false);
       touchStartXRef.current = null;
       touchStartYRef.current = null;
       velocityXRef.current = 0;
@@ -1754,6 +1857,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
           if (Math.abs(deltaX) > Math.abs(deltaY) * 1.35) {
             mouseDragAxisRef.current = 'horizontal';
             touchDraggedRef.current = true;
+            isDraggingRef.current = true;
             setIsDragging(true);
           } else {
             mouseDragAxisRef.current = 'ignored';
@@ -1765,13 +1869,16 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       if (mouseDragAxisRef.current !== 'horizontal') return;
 
       rawHorizontalDeltaRef.current = deltaX;
-      const visualX = computeHorizontalVisualOffset(deltaX);
-      horizontalDragPxRef.current = visualX;
-      setHorizontalDragPx(visualX);
+      horizontalDragPxRef.current = computeHorizontalVisualOffset(deltaX);
+      scheduleDragDomSync();
     };
 
     const handlePointerUp = (e: PointerEvent) => {
       if (e.pointerType !== 'mouse' || mouseDragStartXRef.current === null) return;
+      if (dragRafRef.current !== null) {
+        window.cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = null;
+      }
       const wasHorizontal = mouseDragAxisRef.current === 'horizontal';
       const rawDeltaX = rawHorizontalDeltaRef.current;
       const vx = mouseVelocityXRef.current;
@@ -1786,10 +1893,14 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
 
       if (!wasHorizontal) return;
 
+      isDraggingRef.current = false;
       setIsDragging(false);
       horizontalDragPxRef.current = 0;
       rawHorizontalDeltaRef.current = 0;
-      setHorizontalDragPx(0);
+      isActivelyDisplacedRef.current = false;
+      setIsActivelyDisplaced(false);
+      horizontalPreviewDirRef.current = null;
+      setHorizontalPreviewDirection(null);
 
       let switched = false;
       if (rawDeltaX <= -distThresholdX || (vx < -0.35 && rawDeltaX < -24)) {
@@ -1826,7 +1937,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       window.removeEventListener('pointerup', handlePointerUp);
       window.removeEventListener('pointercancel', handlePointerUp);
     };
-  }, [feedRef, jumpToSlide, silenceCurrentVideoImmediately, triggerSlideWindow]);
+  }, [feedRef, jumpToSlide, scheduleDragDomSync, silenceCurrentVideoImmediately, triggerSlideWindow]);
 
   // Unmute active slot automatically on first user gesture anywhere (never unmute standby slot)
   useEffect(() => {
@@ -2326,15 +2437,9 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       : 0;
 
   const isCompactNativePip = Boolean(isNativePipActive);
-  const pullThreshold = PULL_REFRESH_THRESHOLD;
-  const showPullIndicator = !isCompactNativePip && (isRefreshing || pullDistance > 14);
-  const readyToRefresh = pullDistance >= pullThreshold;
-  const pullProgress = Math.min(1, pullDistance / pullThreshold);
-  const pullTranslateY = isRefreshing ? 14 : Math.min(64, Math.round(pullDistance * 0.45)) - 6;
+  const showPullIndicator = !isCompactNativePip && (isRefreshing || showPullDragIndicator);
 
   // Hide the stationary YouTube iframe poster gap while finger-dragging or mid-slide so posters glide together cleanly
-  const isActivelyDisplaced =
-    isDragging && (Math.abs(dragOffsetPx) > 2 || Math.abs(horizontalDragPx) > 2);
   const isScrollingMotion =
     isActivelyDisplaced || isSliding || isPendingAdjacentSlide;
   const shouldAnimateTrack = !isDragging && !isBigNonAdjacentJump;
@@ -2342,12 +2447,6 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   // so Android WebView / Chromium never freezes video frame composition while audio keeps playing.
   const keepPlayerLayerPainted =
     Boolean(activeVideoId) && !hasError && !isDocPipActive;
-  const horizontalPreviewDirection: -1 | 1 | null =
-    horizontalDragPx > 14 && prevCategoryLabel
-      ? -1
-      : horizontalDragPx < -14 && nextCategoryLabel
-      ? 1
-      : null;
   const horizontalPreviewLabel =
     horizontalPreviewDirection === -1
       ? prevCategoryLabel
@@ -2361,7 +2460,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       {!isCompactNativePip && horizontalPreviewDirection && horizontalPreviewLabel && (
         <div
           aria-live="polite"
-          className={`pointer-events-none absolute top-1/2 -translate-y-1/2 z-40 flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-950/90 backdrop-blur-md border border-white/20 text-xs font-semibold text-white shadow-xl ${
+          className={`gracaplay-toast-enter pointer-events-none absolute top-1/2 -translate-y-1/2 z-40 flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-950/90 backdrop-blur-md border border-white/20 text-xs font-semibold text-white shadow-xl ${
             horizontalPreviewDirection === -1 ? 'left-3' : 'right-3'
           }`}
         >
@@ -2381,7 +2480,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
           key={categorySwitchBanner.nonce}
           role="status"
           aria-live="polite"
-          className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-40"
+          className="gracaplay-toast-enter pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-40"
         >
           <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-950/90 backdrop-blur-md border border-white/15 text-xs font-semibold text-white shadow-xl whitespace-nowrap">
             {categorySwitchBanner.direction === -1 && (
@@ -2398,16 +2497,17 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       {/* Pull-to-refresh floating indicator */}
       {!isCompactNativePip && (
         <div
+          ref={pullIndicatorRef}
           aria-live="polite"
-          className={`pointer-events-none absolute top-2 left-1/2 z-40 transition-opacity duration-150 ${
+          className={`pointer-events-none absolute top-2 left-1/2 z-40 will-change-transform transition-opacity duration-150 ${
             showPullIndicator ? 'opacity-100' : 'opacity-0'
           }`}
           style={{
-            transform: `translate3d(-50%, ${pullTranslateY}px, 0)`,
+            transform: `translate3d(-50%, ${isRefreshing ? 14 : -6}px, 0)`,
           }}
         >
           <div
-            className={`flex items-center gap-2 px-3.5 py-2 rounded-full backdrop-blur-md border text-xs font-semibold shadow-lg whitespace-nowrap ${
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-full backdrop-blur-md border text-xs font-semibold shadow-lg whitespace-nowrap transition-colors duration-150 ${
               readyToRefresh || isRefreshing
                 ? 'bg-white border-white text-black'
                 : 'bg-zinc-950/95 border-zinc-800 text-zinc-100'
@@ -2417,8 +2517,8 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
               <CrossSpinner className="w-4 h-4 shrink-0 text-black" />
             ) : (
               <RefreshCw
+                ref={pullIconRef}
                 className="w-3.5 h-3.5 shrink-0"
-                style={{ transform: `rotate(${Math.round(pullProgress * 220)}deg)` }}
                 aria-hidden="true"
               />
             )}
@@ -2437,7 +2537,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       {pipNotice && !isCompactNativePip && (
         <div
           role="status"
-          className="pointer-events-none absolute top-3 inset-x-4 z-50 flex justify-center"
+          className="gracaplay-toast-enter pointer-events-none absolute top-3 inset-x-4 z-50 flex justify-center"
         >
           <div className="px-3.5 py-2 rounded-xl bg-zinc-950/95 border border-zinc-700 text-xs font-medium text-zinc-100 text-center shadow-xl max-w-[300px]">
             {pipNotice}
@@ -2447,7 +2547,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
 
       {/* Persistent Single YouTube Player Layer */}
       <div
-        className={`absolute inset-0 z-10 pointer-events-none transition-opacity duration-75 ${
+        className={`absolute inset-0 z-10 pointer-events-none transition-opacity duration-100 ${
           keepPlayerLayerPainted ? 'opacity-100' : 'opacity-0'
         }`}
       >
@@ -2471,7 +2571,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
           <button
             type="button"
             onClick={closeDocumentPip}
-            className="px-4 py-2 rounded-xl bg-white hover:bg-zinc-200 text-xs font-semibold text-black transition-colors cursor-pointer"
+            className="px-4 py-2 rounded-xl bg-white hover:bg-zinc-200 active:scale-[0.97] text-xs font-semibold text-black transition-all cursor-pointer"
           >
             Trazer vídeo de volta
           </button>
@@ -2484,14 +2584,12 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         className="relative z-20 w-full h-full overflow-hidden touch-none overscroll-none"
       >
         <div
+          ref={trackContainerRef}
           className={`w-full h-full flex flex-col will-change-transform ${
             shouldAnimateTrack
-              ? 'transition-transform duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)]'
+              ? 'transition-transform duration-[250ms] ease-[cubic-bezier(0.22,1,0.36,1)]'
               : 'transition-none'
           }`}
-          style={{
-            transform: `translate3d(${horizontalDragPx}px, calc(${-activeIndex * 100}% + ${dragOffsetPx}px), 0)`,
-          }}
         >
         {items.map((short, idx) => {
           const isCurrent = idx === activeIndex;
@@ -2518,10 +2616,10 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
               data-short-id={short.id}
               className="relative w-full h-full shrink-0 flex items-center justify-center overflow-hidden"
             >
-              {/* Full-Frame Thumbnail Poster (detached cleanly when live video plays) */}
+              {/* Full-Frame Thumbnail Poster (smoothly reveals live video behind it) */}
               <div
-                className={`absolute inset-0 bg-black transition-opacity duration-75 ${
-                  hidePosterForVideo ? 'opacity-0 pointer-events-none invisible' : 'opacity-100'
+                className={`absolute inset-0 bg-black transition-opacity duration-150 ${
+                  hidePosterForVideo ? 'opacity-0 pointer-events-none' : 'opacity-100'
                 }`}
               >
                 <img
@@ -2564,7 +2662,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
                   aria-hidden="true"
                   className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center"
                 >
-                  <div className="w-14 h-14 rounded-full bg-black/55 backdrop-blur-sm text-white flex items-center justify-center">
+                  <div className="gracaplay-pop-in w-14 h-14 rounded-full bg-black/55 backdrop-blur-sm text-white flex items-center justify-center">
                     {feedbackState === 'play' ? (
                       <Play className="w-6 h-6 fill-current ml-0.5" />
                     ) : (

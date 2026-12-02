@@ -78,14 +78,14 @@ export const ShareModal: React.FC<ShareModalProps> = ({ short, isOpen, onClose }
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-xs p-0 sm:p-4"
+      className="gracaplay-backdrop-enter fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-xs overscroll-contain p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="share-modal-title"
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-md bg-zinc-950 rounded-t-3xl sm:rounded-2xl border border-zinc-800 shadow-2xl p-5 sm:p-6 safe-pb space-y-5 text-zinc-100"
+        className="gracaplay-sheet-enter w-full sm:max-w-md bg-zinc-950 rounded-t-3xl sm:rounded-2xl border border-zinc-800 shadow-2xl p-5 sm:p-6 safe-pb space-y-5 text-zinc-100"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="sm:hidden w-10 h-1.5 bg-zinc-700 rounded-full mx-auto -mt-1 mb-2" />
@@ -201,7 +201,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ short, isOpen, onClose }
         <button
           type="button"
           onClick={handleNativeShare}
-          className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-white hover:bg-zinc-200 text-black text-sm font-semibold transition-colors cursor-pointer"
+          className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-white hover:bg-zinc-200 active:scale-[0.98] text-black text-sm font-semibold transition-all cursor-pointer"
         >
           <Share2 className="w-4 h-4" aria-hidden="true" />
           <span>Compartilhar via dispositivo</span>

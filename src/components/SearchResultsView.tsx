@@ -62,7 +62,7 @@ export const SearchResultsView: React.FC<SearchResultsViewProps> = React.memo(({
   };
 
   return (
-    <div className="flex-1 min-w-0 h-full lg:h-auto flex flex-col bg-black text-zinc-100">
+    <div className="gracaplay-view-enter flex-1 min-w-0 h-full lg:h-auto flex flex-col bg-black text-zinc-100">
       {/* Top Bar of Search Results */}
       <div className="shrink-0 bg-black/70 backdrop-blur-md border-b border-white/[0.06] px-3 sm:px-5 pt-2 sm:pt-3 space-y-1.5 sm:space-y-2">
         <div className="flex items-center justify-between gap-3">
@@ -70,7 +70,7 @@ export const SearchResultsView: React.FC<SearchResultsViewProps> = React.memo(({
             <button
               type="button"
               onClick={onExitSearch}
-              className="h-8 px-2.5 inline-flex items-center gap-1.5 rounded-lg bg-white/[0.05] border border-white/[0.08] text-xs font-semibold text-zinc-200 hover:bg-white/[0.1] hover:text-white transition-colors shrink-0 cursor-pointer"
+              className="h-8 px-2.5 inline-flex items-center gap-1.5 rounded-lg bg-white/[0.05] border border-white/[0.08] text-xs font-semibold text-zinc-200 hover:bg-white/[0.1] hover:text-white active:scale-95 transition-all shrink-0 cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Feed</span>
@@ -91,7 +91,7 @@ export const SearchResultsView: React.FC<SearchResultsViewProps> = React.memo(({
         </div>
 
         {/* Clean transparent category filter bar */}
-        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar scroll-smooth">
           {FILTER_TABS.map((tab) => {
             const isActive = activeCategory === tab.id;
             const count = getTabCount(tab.id);
@@ -100,7 +100,7 @@ export const SearchResultsView: React.FC<SearchResultsViewProps> = React.memo(({
                 key={tab.id}
                 type="button"
                 onClick={() => onSelectCategory(tab.id)}
-                className={`relative px-2.5 py-2 text-xs bg-transparent whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                className={`relative px-2.5 py-2 text-xs bg-transparent whitespace-nowrap shrink-0 active:scale-95 transition-all cursor-pointer ${
                   isActive
                     ? 'text-white font-semibold'
                     : 'text-zinc-400 font-medium hover:text-zinc-100'
@@ -125,7 +125,7 @@ export const SearchResultsView: React.FC<SearchResultsViewProps> = React.memo(({
       </div>
 
       {/* Results List */}
-      <div className="flex-1 overflow-y-auto px-3 sm:px-5 py-4 space-y-3">
+      <div className="flex-1 overflow-y-auto overscroll-y-contain px-3 sm:px-5 py-4 space-y-3">
         {isSearching && items.length === 0 ? (
           <div className="py-16 flex flex-col items-center justify-center gap-3 text-zinc-300 text-center">
             <CrossSpinner className="w-7 h-7 text-white" />
@@ -169,7 +169,7 @@ export const SearchResultsView: React.FC<SearchResultsViewProps> = React.memo(({
                     onFocus={() => onPrefetchVideo?.(item)}
                     onTouchStart={() => onPrefetchVideo?.(item)}
                     onClick={() => onSelectVideo(index)}
-                    className="w-full group flex items-start gap-3 sm:gap-4 p-2 sm:p-2.5 rounded-xl bg-zinc-950/70 hover:bg-zinc-900/90 border border-zinc-900 hover:border-zinc-700/80 text-left transition-colors cursor-pointer"
+                    className="w-full group flex items-start gap-3 sm:gap-4 p-2 sm:p-2.5 rounded-xl bg-zinc-950/70 hover:bg-zinc-900/90 border border-zinc-900 hover:border-zinc-700/80 text-left active:scale-[0.985] transition-all duration-150 cursor-pointer"
                   >
                     {/* 16:9 YouTube Thumbnail + Duration Badge */}
                     <div className="relative w-[148px] sm:w-[240px] aspect-video rounded-lg overflow-hidden bg-zinc-900 shrink-0 border border-zinc-800/70">
