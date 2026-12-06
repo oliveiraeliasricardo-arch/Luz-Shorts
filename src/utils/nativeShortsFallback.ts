@@ -9,6 +9,7 @@ import {
   fetchCuratedRssWithAdapter,
   fetchFastBootstrapRssWithAdapter,
   formatFilteredResponse,
+  getItemDedupeKeys,
   getSaoPauloDateInfo,
   isEligibleSabbathSchoolShort,
   isIncompletePregacaoEntry,
@@ -162,6 +163,9 @@ function getNativeDiscoveryQueries(cat: ContentCategory): string[] {
     `pr paulo dresch escola sabatina ${wd} ${dd}/${mm}`,
     `pr samuel ramos licao ${wd} ${dd}/${mm}`,
     `pastor escola sabatina ${wd} ${dd}/${mm}`,
+    `leandro quadros licao escola sabatina`,
+    `safeliz resumao licao escola sabatina`,
+    `licoes da biblia escola sabatina semana`,
   ];
 }
 
@@ -233,22 +237,30 @@ async function verifyNativeNullItems(
 
 export async function fetchFastNativeSeed(
   excludeIds: string[] = [],
-  seed?: number
+  seed?: number,
+  excludeTitleKeys: string[] = []
 ): Promise<ShortsApiResponse> {
   const excludeSet = new Set(excludeIds);
+  const excludeTitleSet = new Set(excludeTitleKeys);
+  const seenTitleKeys = new Set<string>();
   const rawItems = await fetchFastBootstrapRssWithAdapter(
-    (url) => nativeFetchText(url, 2000),
+    (url) => nativeFetchText(url, 1800),
     {
       graceMs: 140,
       isEligibleItem: (item) =>
         !excludeSet.has(item.id) &&
-        item.category !== 'feliz7play' &&
+        !getItemDedupeKeys(item).some((k) => excludeTitleSet.has(k)) &&
         isCompliantNativeItem(item),
     }
   );
-  const unseen = rawItems.filter(
-    (item) => !excludeSet.has(item.id) && isCompliantNativeItem(item)
-  );
+  const unseen: ChristianShort[] = [];
+  for (const item of rawItems) {
+    if (excludeSet.has(item.id) || !isCompliantNativeItem(item)) continue;
+    const keys = getItemDedupeKeys(item);
+    if (keys.some((k) => excludeTitleSet.has(k) || seenTitleKeys.has(k))) continue;
+    for (const k of keys) seenTitleKeys.add(k);
+    unseen.push(item);
+  }
   const diverseItems = buildDiverseFeed(unseen, true, seed);
   return formatFilteredResponse(
     diverseItems,
@@ -293,15 +305,17 @@ export async function fetchShortsOnNativeDevice(
   excludeIds: string[] = [],
   seed?: number,
   randomOffset?: number,
-  targetCategory?: ContentCategory | 'all'
+  targetCategory?: ContentCategory | 'all',
+  excludeTitleKeys: string[] = []
 ): Promise<ShortsApiResponse> {
   const excludeSet = new Set(excludeIds);
+  const excludeTitleSet = new Set(excludeTitleKeys);
   const archivePage = pageIndex === 0 ? nextNativeArchivePage(randomOffset) : pageIndex % 3;
   const requests: Array<Promise<ChristianShort[]>> = [];
-  const rssTimeoutMs = forceRefresh ? 2100 : 2800;
+  const rssTimeoutMs = forceRefresh ? 1600 : 2400;
 
   if (pageIndex === 0) {
-    requests.push(fetchFastBootstrapRssWithAdapter((url) => nativeFetchText(url, 1500)));
+    requests.push(fetchFastBootstrapRssWithAdapter((url) => nativeFetchText(url, 1350)));
     requests.push(fetchCuratedRssWithAdapter((url) => nativeFetchText(url, rssTimeoutMs), archivePage));
   } else if (pageIndex <= 2 || targetCategory === 'escola_sabatina') {
     requests.push(
@@ -312,18 +326,15 @@ export async function fetchShortsOnNativeDevice(
     );
   }
 
-  // Deep live YouTube discovery directly from device so standalone APK always loads new unseen videos
+  // Deep live YouTube discovery directly from device covering ALL 6 categories
   const entropy = Math.abs(
     (seed ?? Math.floor(Date.now() / 1000)) + (randomOffset ?? 0) + pageIndex * 7
   );
-  const rotatedExtra = (['testemunhos', 'feliz7play', 'louvores'] as ContentCategory[])[
-    entropy % 3
-  ];
   const baseCats: ContentCategory[] =
     targetCategory && targetCategory !== 'all'
       ? [targetCategory, targetCategory]
-      : ['pregacoes', 'shorts', 'escola_sabatina', 'louvores', rotatedExtra];
-  const searchTimeoutMs = forceRefresh ? 2800 : 3800;
+      : ['pregacoes', 'shorts', 'escola_sabatina', 'louvores', 'testemunhos', 'feliz7play'];
+  const searchTimeoutMs = forceRefresh ? 2000 : 3200;
   baseCats.forEach((cat, idx) => {
     const queries = getNativeDiscoveryQueries(cat);
     const q =
@@ -388,44 +399,19 @@ export async function fetchShortsOnNativeDevice(
 
   const allCompliant = await verifyNativeNullItems(
     [...merged.values()],
-    forceRefresh ? 8 : 14
+    forceRefresh ? 5 : 10
   );
-  const unseenItems = allCompliant.filter((item) => !excludeSet.has(item.id));
-
-  // Rule-preserving anti-empty safeguard on native APK:
-  // On 'all' feed, keep unseen videos pure ahead while always keeping compliant today's escola_sabatina at tail;
-  // on explicit category tabs, recycle only if that tab has zero unseen videos.
-  const recencyRank = new Map<string, number>();
-  excludeIds.forEach((id, idx) => recencyRank.set(id, idx));
-  const isExplicitCategory = Boolean(targetCategory) && targetCategory !== 'all';
-  const checkCats: ContentCategory[] = isExplicitCategory
-    ? [targetCategory as ContentCategory]
-    : unseenItems.length === 0
-      ? ['pregacoes', 'shorts', 'escola_sabatina', 'louvores', 'testemunhos', 'feliz7play']
-      : ['escola_sabatina'];
-  const sliceIds = new Set(unseenItems.map((i) => i.id));
-  const tailReserve: ChristianShort[] = [];
-  for (const cat of checkCats) {
-    if (unseenItems.some((i) => i.category === cat)) continue;
-    const recycled = allCompliant
-      .filter((i) => i.category === cat && !sliceIds.has(i.id))
-      .sort((a, b) => (recencyRank.get(b.id) ?? 0) - (recencyRank.get(a.id) ?? 0))
-      .slice(0, 12);
-    for (const rItem of recycled) {
-      sliceIds.add(rItem.id);
-      if (isExplicitCategory || unseenItems.length === 0) {
-        unseenItems.push(rItem);
-      } else {
-        tailReserve.push(rItem);
-      }
-    }
+  const emittedTitleKeys = new Set<string>();
+  const unseenItems: ChristianShort[] = [];
+  for (const item of allCompliant) {
+    if (excludeSet.has(item.id)) continue;
+    const keys = getItemDedupeKeys(item);
+    if (keys.some((k) => excludeTitleSet.has(k) || emittedTitleKeys.has(k))) continue;
+    for (const k of keys) emittedTitleKeys.add(k);
+    unseenItems.push(item);
   }
 
-  const diversePrimary = buildDiverseFeed(unseenItems, true || forceRefresh, seed);
-  const diverseItems =
-    tailReserve.length > 0
-      ? [...diversePrimary, ...buildDiverseFeed(tailReserve, true, seed)]
-      : diversePrimary;
+  const diverseItems = buildDiverseFeed(unseenItems, true, seed);
   return formatFilteredResponse(
     diverseItems,
     'curated_rss',

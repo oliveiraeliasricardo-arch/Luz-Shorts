@@ -4,6 +4,7 @@ import type { ContentCategory } from '../types/shorts';
 import type {
   NotificationPermissionState,
   NotificationSupportMode,
+  PushChannelStatus,
 } from '../hooks/useVideoNotifications';
 
 const CATEGORY_OPTIONS: Array<{ id: ContentCategory; label: string }> = [
@@ -20,6 +21,7 @@ interface NotificationSettingsModalProps {
   onClose: () => void;
   isSupported: boolean;
   supportMode: NotificationSupportMode;
+  pushChannelStatus?: PushChannelStatus;
   isStandalone: boolean;
   isNativeApp: boolean;
   isEmbeddedIframe?: boolean;
@@ -42,6 +44,7 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
   onClose,
   isSupported,
   supportMode,
+  pushChannelStatus = 'none',
   isStandalone,
   isNativeApp,
   isEmbeddedIframe = false,
@@ -150,6 +153,24 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
               </button>
             )}
             {supportMode !== 'native_android' && isEmbeddedIframe && typeof window !== 'undefined' && (
+              <a
+                href={window.location.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center px-3 py-1.5 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-100 font-semibold transition-colors"
+              >
+                Abrir em nova aba
+              </a>
+            )}
+          </div>
+        ) : isSubscribed && pushChannelStatus === 'foreground_only' ? (
+          <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs text-amber-200 leading-relaxed space-y-2.5">
+            <p>
+              {isEmbeddedIframe
+                ? 'Neste modo incorporado, avisos só chegam com a página aberta. Abra o GraçaPlay em uma nova aba (ou instale como app) para receber notificações com ele fechado.'
+                : 'Seu navegador manteve apenas avisos com o app aberto. Para notificações mesmo com o app fechado, abra no Chrome/Edge ou instale o PWA na tela inicial.'}
+            </p>
+            {isEmbeddedIframe && typeof window !== 'undefined' && (
               <a
                 href={window.location.href}
                 target="_blank"

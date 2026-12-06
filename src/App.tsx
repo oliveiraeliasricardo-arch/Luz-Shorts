@@ -42,12 +42,11 @@ import { getViewportOrientationState } from './utils/screenOrientation';
 import {
   buildDiverseFeed,
   buildShortRecord,
-  extractFuzzyContentKey,
+  getItemDedupeKeys,
   isEligibleSabbathSchoolShort,
   isIncompletePregacaoEntry,
   isUpcomingOrPremiereEntry,
   normalizeContentCategory,
-  normalizeTitleKey,
 } from './shared/curatorCore';
 import type { ChristianShort, ContentCategory, ShortCategory, ShortsApiResponse } from './types/shorts';
 
@@ -61,10 +60,10 @@ const FEED_CACHE_STORAGE_KEY = 'gracaplay_feed_cache_v2';
 const LEGACY_FEED_CACHE_STORAGE_KEY = 'gracaplay_feed_cache_v1';
 const LEGACY_SAVED_STORAGE_KEY = 'luz_shorts_saved_ids_v1';
 const LEGACY_SEEN_STORAGE_KEY = 'luz_shorts_seen_ids_v1';
-const MAX_SEEN_IDS = 8000;
-const MAX_SEEN_TITLES = 5000;
-const MAX_SURFACED_TOP_IDS = 4000;
-const MAX_CACHED_FEED_ITEMS = 220;
+const MAX_SEEN_IDS = 15000;
+const MAX_SEEN_TITLES = 12000;
+const MAX_SURFACED_TOP_IDS = 8000;
+const MAX_CACHED_FEED_ITEMS = 270;
 
 const MAIN_ALL_CATEGORIES: ContentCategory[] = [
   'pregacoes',
@@ -89,13 +88,8 @@ function createFeedRequestSeed(): { seed: number; randomOffset: number } {
   };
 }
 
-function getItemTitleKeys(title: string): string[] {
-  const keys: string[] = [];
-  const exactKey = normalizeTitleKey(title);
-  if (exactKey.length >= 14) keys.push(exactKey);
-  const fuzzyKey = extractFuzzyContentKey(title);
-  if (fuzzyKey && fuzzyKey !== exactKey) keys.push(fuzzyKey);
-  return keys;
+function getItemTitleKeys(title: string, category?: ContentCategory): string[] {
+  return getItemDedupeKeys({ title, category });
 }
 
 function isItemRetired(
@@ -107,7 +101,7 @@ function isItemRetired(
   if (seenSet.has(item.id) || priorSurfacedSet.has(item.id)) {
     return true;
   }
-  const titleKeys = getItemTitleKeys(item.title);
+  const titleKeys = getItemTitleKeys(item.title, item.category);
   return titleKeys.some((k) => seenTitleSet.has(k));
 }
 
@@ -127,7 +121,7 @@ function filterFreshUnseenItems(
   for (const item of source) {
     if (batchIds.has(item.id)) continue;
     if (isItemRetired(item, seenSet, priorSurfacedSet, seenTitleSet)) continue;
-    const tKeys = getItemTitleKeys(item.title);
+    const tKeys = getItemTitleKeys(item.title, item.category);
     if (tKeys.some((k) => batchTitles.has(k))) continue;
 
     batchIds.add(item.id);
@@ -146,96 +140,48 @@ const ALL_CONTENT_CATEGORIES: ContentCategory[] = [
   'feliz7play',
 ];
 
-function ensureNonEmptyCategories(
-  unseenFresh: ChristianShort[],
-  compliantSource: ChristianShort[],
-  seenIds: string[],
-  targetCategory?: ShortCategory
-): { primaryItems: ChristianShort[]; tailReserveItems: ChristianShort[] } {
-  const recencyRank = new Map<string, number>();
-  seenIds.forEach((id, idx) => recencyRank.set(id, idx));
-
-  const isExplicitCategory =
-    Boolean(targetCategory) && targetCategory !== 'all' && targetCategory !== 'salvos';
-  const checkCats: ContentCategory[] = isExplicitCategory
-    ? [targetCategory as ContentCategory]
-    : unseenFresh.length === 0
-    ? MAIN_ALL_CATEGORIES
-    : ['escola_sabatina'];
-
-  const resultIds = new Set(unseenFresh.map((i) => i.id));
-  const primaryAdditions: ChristianShort[] = [];
-  const tailReserveItems: ChristianShort[] = [];
-
-  for (const cat of checkCats) {
-    if (unseenFresh.some((i) => i.category === cat)) continue;
-    const recycled = compliantSource
-      .filter((item) => item.category === cat && !resultIds.has(item.id))
-      .sort((a, b) => (recencyRank.get(b.id) ?? 0) - (recencyRank.get(a.id) ?? 0))
-      .slice(0, 12);
-    for (const rItem of recycled) {
-      resultIds.add(rItem.id);
-      if (isExplicitCategory || unseenFresh.length === 0) {
-        primaryAdditions.push(rItem);
-      } else {
-        tailReserveItems.push(rItem);
-      }
-    }
-  }
-
-  return {
-    primaryItems:
-      primaryAdditions.length > 0 ? [...unseenFresh, ...primaryAdditions] : unseenFresh,
-    tailReserveItems,
-  };
-}
-
 function prioritizeAndShuffleFeed(
   source: ChristianShort[],
   seenIds: string[],
   priorSurfacedIds: string[],
   seenTitleKeys: string[],
-  backupPool: ChristianShort[] = [],
-  targetCategory?: ShortCategory
+  backupPool: ChristianShort[] = []
 ): ChristianShort[] {
+  const combinedSource: ChristianShort[] = [];
+  const combinedIds = new Set<string>();
+  for (const item of [...source, ...backupPool]) {
+    if (!combinedIds.has(item.id) && isCurrentDayPlayableItem(item)) {
+      combinedIds.add(item.id);
+      combinedSource.push(item);
+    }
+  }
   const unseenFresh = filterFreshUnseenItems(
-    source,
+    combinedSource,
     seenIds,
     priorSurfacedIds,
     seenTitleKeys
   );
-  const { primaryItems, tailReserveItems } = ensureNonEmptyCategories(
-    unseenFresh,
-    [...source, ...backupPool].filter(isCurrentDayPlayableItem),
-    seenIds,
-    targetCategory
-  );
-  const diversePrimary = buildDiverseFeed(primaryItems, true);
-  return tailReserveItems.length > 0
-    ? [...diversePrimary, ...buildDiverseFeed(tailReserveItems, true)]
-    : diversePrimary;
+  return buildDiverseFeed(unseenFresh, true);
 }
 
 function extractSessionTopIds(items: ChristianShort[]): string[] {
   const picked = new Set<string>();
-  for (const item of items.filter((i) => i.category !== 'feliz7play').slice(0, 12)) {
-    picked.add(item.id);
-  }
-  const categories: ContentCategory[] = [
-    'pregacoes',
-    'shorts',
-    'escola_sabatina',
-    'louvores',
-    'testemunhos',
-    'feliz7play',
-  ];
-  for (const cat of categories) {
-    const topForCat = items.filter((item) => item.category === cat).slice(0, 6);
-    for (const item of topForCat) {
+  const headNonFeliz = items.filter((i) => i.category !== 'feliz7play');
+  headNonFeliz.slice(0, 10).forEach((item, idx) => {
+    if (item.category !== 'escola_sabatina' || idx < 3) {
+      picked.add(item.id);
+    }
+  });
+  for (const cat of ALL_CONTENT_CATEGORIES) {
+    // Keep bounded weekly Escola Sabatina lessons out of speculative background top-ID retirement
+    if (cat === 'escola_sabatina') continue;
+    const catItems = items.filter((item) => item.category === cat);
+    const takeCount = catItems.length <= 6 ? Math.min(2, catItems.length) : 4;
+    for (const item of catItems.slice(0, takeCount)) {
       picked.add(item.id);
     }
   }
-  return Array.from(picked).slice(0, 45);
+  return Array.from(picked).slice(0, 36);
 }
 
 const MOBILE_FILTERS: Array<{ id: ShortCategory; label: string }> = [
@@ -508,7 +454,41 @@ function writeCachedFeedSnapshot(
       localStorage.removeItem(FEED_CACHE_STORAGE_KEY);
       return;
     }
-    const compact = unseenFresh.slice(0, MAX_CACHED_FEED_ITEMS).map((item) =>
+
+    // Balance snapshot quota evenly across ALL 6 categories so larger categories never crowd out smaller ones
+    const byCat: Record<ContentCategory, ChristianShort[]> = {
+      pregacoes: [],
+      shorts: [],
+      escola_sabatina: [],
+      louvores: [],
+      testemunhos: [],
+      feliz7play: [],
+    };
+    for (const item of unseenFresh) {
+      byCat[item.category].push(item);
+    }
+    const balanced: ChristianShort[] = [];
+    const seenInSnapshot = new Set<string>();
+    let round = 0;
+    while (balanced.length < MAX_CACHED_FEED_ITEMS) {
+      let addedInRound = false;
+      for (const cat of ALL_CONTENT_CATEGORIES) {
+        const list = byCat[cat];
+        if (round < 45 && round < list.length) {
+          const item = list[round];
+          if (!seenInSnapshot.has(item.id)) {
+            seenInSnapshot.add(item.id);
+            balanced.push(item);
+            addedInRound = true;
+            if (balanced.length >= MAX_CACHED_FEED_ITEMS) break;
+          }
+        }
+      }
+      if (!addedInRound) break;
+      round += 1;
+    }
+
+    const compact = balanced.map((item) =>
       item.description.length > 160
         ? { ...item, description: `${item.description.slice(0, 157)}...` }
         : item
@@ -563,12 +543,15 @@ function buildInstantBootUnseenState(startupHint: NotificationVideoHint | null):
   const initialTop = readStoredIdList(LAST_SESSION_TOP_KEY);
   const initialTitles = readStoredIdList(SEEN_TITLES_STORAGE_KEY);
 
-  // Retire the previous session's top surfaced videos right away so reopening NEVER repeats them,
-  // while promoting genuinely unseen tail items for instant 0ms playback.
+  // Retire only the previous session's top non-Sabbath surfaced videos right away so reopening
+  // NEVER repeats the opening cards, while preserving unseen Escola Sabatina lessons for their tab.
   const retiredPrevTop = Array.from(
     new Set([
       ...extractSessionTopIds(cachedRaw),
-      ...cachedRaw.slice(0, 15).map((item) => item.id),
+      ...cachedRaw
+        .filter((item) => item.category !== 'escola_sabatina')
+        .slice(0, 14)
+        .map((item) => item.id),
     ])
   );
   const updatedLastTop = Array.from(new Set([...retiredPrevTop, ...initialTop])).slice(
@@ -590,20 +573,10 @@ function buildInstantBootUnseenState(startupHint: NotificationVideoHint | null):
 
   if (freshReserve.length >= 8) {
     const diverseReserve = buildDiverseFeed(freshReserve, true);
-    const nextBootTop = extractSessionTopIds(diverseReserve);
-    const nextTopAll = Array.from(new Set([...nextBootTop, ...updatedLastTop])).slice(
-      0,
-      MAX_SURFACED_TOP_IDS
-    );
-    try {
-      localStorage.setItem(LAST_SESSION_TOP_KEY, JSON.stringify(nextTopAll));
-    } catch {
-      // Ignore storage quota errors
-    }
     writeCachedFeedSnapshot(
       diverseReserve,
       new Set(initialSeen),
-      new Set(nextTopAll),
+      new Set(updatedLastTop),
       new Set(initialTitles)
     );
     return { items: diverseReserve, usedUnseenReserve: true };
@@ -1111,14 +1084,14 @@ export function App() {
   }, []);
 
   const markShortsSeenBatch = useCallback(
-    (items: Array<{ id?: string; title?: string }>) => {
+    (items: Array<{ id?: string; title?: string; category?: ContentCategory }>) => {
       if (items.length === 0) return;
       const incomingIds: string[] = [];
       const incomingTitleKeys: string[] = [];
       for (const entry of items) {
         if (entry.id) incomingIds.push(entry.id);
         if (entry.title) {
-          incomingTitleKeys.push(...getItemTitleKeys(entry.title));
+          incomingTitleKeys.push(...getItemTitleKeys(entry.title, entry.category));
         }
       }
       if (incomingIds.length === 0) return;
@@ -1155,9 +1128,9 @@ export function App() {
   );
 
   const markShortSeen = useCallback(
-    (shortId: string | undefined, shortTitle?: string) => {
+    (shortId: string | undefined, shortTitle?: string, shortCategory?: ContentCategory) => {
       if (!shortId) return;
-      markShortsSeenBatch([{ id: shortId, title: shortTitle }]);
+      markShortsSeenBatch([{ id: shortId, title: shortTitle, category: shortCategory }]);
     },
     [markShortsSeenBatch]
   );
@@ -1188,8 +1161,7 @@ export function App() {
       seenIdsRef.current,
       lastSessionTopRef.current,
       seenTitleKeysRef.current,
-      compliantBackupRef.current,
-      targetCat
+      compliantBackupRef.current
     );
 
     allShortsRef.current = nextItems;
@@ -1203,7 +1175,7 @@ export function App() {
   }, []);
 
   const orderResponseItems = useCallback(
-    (orderedSource: ChristianShort[], targetCat?: ShortCategory) => {
+    (orderedSource: ChristianShort[]) => {
       const playableOnly = orderedSource.filter(isCurrentDayPlayableItem);
       rememberCompliantItems(playableOnly);
       const unseenFresh = filterFreshUnseenItems(
@@ -1212,20 +1184,8 @@ export function App() {
         lastSessionTopRef.current,
         seenTitleKeysRef.current
       );
-      const { primaryItems, tailReserveItems } = ensureNonEmptyCategories(
-        unseenFresh,
-        [...playableOnly, ...allShortsRef.current, ...compliantBackupRef.current].filter(
-          isCurrentDayPlayableItem
-        ),
-        seenIdsRef.current,
-        targetCat
-      );
-      const diversePrimary = buildDiverseFeed(primaryItems, true);
-      const items =
-        tailReserveItems.length > 0
-          ? [...diversePrimary, ...buildDiverseFeed(tailReserveItems, true)]
-          : diversePrimary;
-      const nextSessionTop = extractSessionTopIds(diversePrimary);
+      const items = buildDiverseFeed(unseenFresh, true);
+      const nextSessionTop = extractSessionTopIds(items);
       return { items, nextSessionTop };
     },
     [rememberCompliantItems]
@@ -1237,10 +1197,7 @@ export function App() {
       forceRefresh: boolean,
       preserveActivePlayback: boolean
     ) => {
-      const { items: orderedItems, nextSessionTop } = orderResponseItems(
-        data.items,
-        activeCategoryRef.current
-      );
+      const { items: orderedItems, nextSessionTop } = orderResponseItems(data.items);
       persistNextSessionTopIds(nextSessionTop, false);
 
       let items = orderedItems;
@@ -1301,14 +1258,14 @@ export function App() {
         const prefixIds = new Set(prefix.map((item) => item.id));
         const seenTitleSet = seenTitleKeysSetRef.current;
         const prefixTitleSet = new Set(
-          prefix.flatMap((item) => getItemTitleKeys(item.title))
+          prefix.flatMap((item) => getItemTitleKeys(item.title, item.category))
         );
         const merged = [
           ...prefix,
           ...items.filter(
             (item) =>
               !prefixIds.has(item.id) &&
-              !getItemTitleKeys(item.title).some(
+              !getItemTitleKeys(item.title, item.category).some(
                 (k) => prefixTitleSet.has(k) || seenTitleSet.has(k)
               )
           ),
@@ -1390,11 +1347,12 @@ export function App() {
 
         const excludeIds = Array.from(
           new Set([
-            ...seenIdsRef.current.slice(0, 5000),
-            ...lastSessionTopRef.current.slice(0, 2900),
-            ...(forceRefresh ? allShortsRef.current.slice(0, 240).map((i) => i.id) : []),
+            ...seenIdsRef.current.slice(0, 7500),
+            ...lastSessionTopRef.current.slice(0, 4500),
+            ...(forceRefresh ? allShortsRef.current.slice(0, 300).map((i) => i.id) : []),
           ])
-        ).slice(0, 8000);
+        ).slice(0, 12000);
+        const excludeTitles = seenTitleKeysRef.current.slice(0, 6000);
 
         if (!nativeApp || API_BASE_URL.length > 0) {
           try {
@@ -1407,10 +1365,11 @@ export function App() {
                 category: 'all',
                 refresh: forceRefresh,
                 exclude: excludeIds,
+                excludeTitles,
                 seed,
                 random_offset: randomOffset,
               }),
-              signal: AbortSignal.timeout(12000),
+              signal: AbortSignal.timeout(10000),
             });
             const contentType = res.headers.get('content-type') || '';
             if (res.ok && contentType.includes('application/json')) {
@@ -1431,9 +1390,11 @@ export function App() {
               0,
               excludeIds,
               seed,
-              randomOffset
+              randomOffset,
+              'all',
+              excludeTitles
             );
-            const seedData = await fetchFastNativeSeed(excludeIds, seed);
+            const seedData = await fetchFastNativeSeed(excludeIds, seed, excludeTitles);
             if (seedData.items.length > 0) {
               await applyFeedPayload(seedData, false, false);
               setLoading(false);
@@ -1450,7 +1411,9 @@ export function App() {
               0,
               excludeIds,
               seed,
-              randomOffset
+              randomOffset,
+              'all',
+              excludeTitles
             );
           }
         }
@@ -1521,6 +1484,23 @@ export function App() {
     loadYouTubeIframeApi().catch(() => {});
     void loadShorts(false);
   }, [loadShorts, persistNextSessionTopIds]);
+
+  // Continuous background catalog refresh every 4 minutes while app is active
+  // so the user always sees newly published videos without pulling to refresh manually
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (
+        document.visibilityState === 'visible' &&
+        !isCatalogFetchInFlightRef.current &&
+        !isLoadingMoreRef.current &&
+        !activeSearchTermRef.current.trim() &&
+        activeCategoryRef.current !== 'salvos'
+      ) {
+        void loadShorts(false);
+      }
+    }, 4 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, [loadShorts]);
 
   // Unlock Web autoplay audio seamlessly on the very first user gesture anywhere
   useEffect(() => {
@@ -1763,7 +1743,6 @@ export function App() {
       feliz7play: [],
     };
     const todosItems: ChristianShort[] = [];
-    const seenFallbackTodos: ChristianShort[] = [];
     const lookupById = new Map<string, ChristianShort>();
 
     for (const item of queryFiltered) {
@@ -1775,19 +1754,8 @@ export function App() {
       if (isPinned) {
         todosItems.unshift(item);
       } else if (allowFelizInSearch || item.category !== 'feliz7play') {
-        if (
-          !allowFelizInSearch &&
-          item.category === 'escola_sabatina' &&
-          seenIdsSetRef.current.has(item.id)
-        ) {
-          seenFallbackTodos.push(item);
-        } else {
-          todosItems.push(item);
-        }
+        todosItems.push(item);
       }
-    }
-    if (todosItems.length === 0 && seenFallbackTodos.length > 0) {
-      todosItems.push(...seenFallbackTodos);
     }
 
     const savedItems: ChristianShort[] = [];
@@ -1877,15 +1845,25 @@ export function App() {
       const categoryCursor = categoryCursorsRef.current[activeCategory] ?? null;
       const { seed, randomOffset } = createFeedRequestSeed();
 
-      const includeSurfacedInExclude = !isLiveSearch && activeCategory === 'all';
       const combinedExclude = Array.from(
         new Set([
-          ...(isLiveSearch ? [] : seenIdsRef.current.slice(0, 4800)),
-          ...(includeSurfacedInExclude ? lastSessionTopRef.current.slice(0, 2200) : []),
-          ...allShorts.slice(0, 500).map((i) => i.id),
-          ...allShorts.slice(-500).map((i) => i.id),
+          ...(isLiveSearch ? [] : seenIdsRef.current.slice(0, 6500)),
+          ...(isLiveSearch ? [] : lastSessionTopRef.current.slice(0, 3500)),
+          ...allShortsRef.current.map((i) => i.id),
         ])
-      ).slice(0, 8000);
+      ).slice(0, 12000);
+      const excludeTitles = isLiveSearch ? [] : seenTitleKeysRef.current.slice(0, 6000);
+
+      let allowSeenSabbathReview = false;
+      const categoryExcludeIds =
+        activeCategory === 'escola_sabatina'
+          ? Array.from(
+              new Set([
+                ...(isLiveSearch ? [] : seenIdsRef.current.slice(0, 6500)),
+                ...allShortsRef.current.map((i) => i.id),
+              ])
+            ).slice(0, 12000)
+          : combinedExclude;
 
       if (!nativeApp || API_BASE_URL.length > 0) {
         const cursorToUse = isLiveSearch ? searchCursor : categoryCursor;
@@ -1899,11 +1877,12 @@ export function App() {
             category: activeCategory,
             cursor: cursorToUse || undefined,
             q: isLiveSearch ? trimmedQuery : undefined,
-            exclude: combinedExclude,
+            exclude: categoryExcludeIds,
+            excludeTitles,
             seed,
             random_offset: randomOffset,
           }),
-          signal: AbortSignal.timeout(12000),
+          signal: AbortSignal.timeout(10000),
         });
         const contentType = res.headers.get('content-type') || '';
         if (res.ok && contentType.includes('application/json')) {
@@ -1924,17 +1903,75 @@ export function App() {
             body: JSON.stringify({
               category: activeCategory,
               refresh: true,
-              exclude: seenIdsRef.current.slice(0, 5000),
+              exclude: categoryExcludeIds,
+              excludeTitles,
               seed,
               random_offset: randomOffset,
             }),
-            signal: AbortSignal.timeout(12000),
+            signal: AbortSignal.timeout(10000),
           });
           const fbType = fallbackRes.headers.get('content-type') || '';
           if (fallbackRes.ok && fbType.includes('application/json')) {
             const fbData = (await fallbackRes.json()) as ShortsApiResponse;
             if (fbData.items.length > 0) {
               data = fbData;
+            }
+          }
+
+          // Strictly for Escola Sabatina when user genuinely watched EVERY current-week lesson,
+          // allow re-opening this week's lessons for study/review so the tab never appears blank.
+          if (
+            activeCategory === 'escola_sabatina' &&
+            visibleShortsRef.current.length === 0 &&
+            (!data || data.items.length === 0)
+          ) {
+            const reviewRes = await fetch(`${API_BASE_URL}/api/shorts`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                category: 'escola_sabatina',
+                refresh: true,
+                exclude: [],
+                excludeTitles: [],
+                seed,
+                random_offset: randomOffset,
+              }),
+              signal: AbortSignal.timeout(10000),
+            });
+            const revType = reviewRes.headers.get('content-type') || '';
+            if (reviewRes.ok && revType.includes('application/json')) {
+              const revData = (await reviewRes.json()) as ShortsApiResponse;
+              if (revData.items.length > 0) {
+                data = revData;
+                allowSeenSabbathReview = true;
+              }
+            } else {
+              const localSabbathBackup = compliantBackupRef.current.filter(
+                (i) => i.category === 'escola_sabatina' && isCurrentDayPlayableItem(i)
+              );
+              if (localSabbathBackup.length > 0) {
+                data = {
+                  items: buildDiverseFeed(localSabbathBackup, true, seed),
+                  sourceMode: 'curated_rss',
+                  apiKeyConfigured: false,
+                  fetchedAt: new Date().toISOString(),
+                  category: 'escola_sabatina',
+                  totalBeforeCategoryFilter: localSabbathBackup.length,
+                  categoryCounts: {
+                    pregacoes: 0,
+                    shorts: 0,
+                    escola_sabatina: localSabbathBackup.length,
+                    louvores: 0,
+                    testemunhos: 0,
+                    feliz7play: 0,
+                  },
+                  hasMore: false,
+                  nextCursor: null,
+                };
+                allowSeenSabbathReview = true;
+              }
             }
           }
         }
@@ -1944,11 +1981,56 @@ export function App() {
           data = await fetchShortsOnNativeDevice(
             false,
             pageNum,
-            combinedExclude,
+            categoryExcludeIds,
             seed,
             randomOffset,
-            activeCategory
+            activeCategory,
+            excludeTitles
           );
+          if (
+            activeCategory === 'escola_sabatina' &&
+            visibleShortsRef.current.length === 0 &&
+            (!data || data.items.length === 0)
+          ) {
+            const backup = compliantBackupRef.current.filter(
+              (i) => i.category === 'escola_sabatina' && isCurrentDayPlayableItem(i)
+            );
+            const fallbackNative =
+              backup.length > 0
+                ? backup
+                : (
+                    await fetchShortsOnNativeDevice(
+                      true,
+                      0,
+                      [],
+                      seed,
+                      randomOffset,
+                      'escola_sabatina',
+                      []
+                    )
+                  ).items;
+            if (fallbackNative.length > 0) {
+              data = {
+                items: buildDiverseFeed(fallbackNative, true, seed),
+                sourceMode: 'curated_rss',
+                apiKeyConfigured: false,
+                fetchedAt: new Date().toISOString(),
+                category: 'escola_sabatina',
+                totalBeforeCategoryFilter: fallbackNative.length,
+                categoryCounts: {
+                  pregacoes: 0,
+                  shorts: 0,
+                  escola_sabatina: fallbackNative.length,
+                  louvores: 0,
+                  testemunhos: 0,
+                  feliz7play: 0,
+                },
+                hasMore: false,
+                nextCursor: null,
+              };
+              allowSeenSabbathReview = true;
+            }
+          }
         }
       }
 
@@ -1975,18 +2057,31 @@ export function App() {
       } else {
         const playableIncoming = data.items.filter(isCurrentDayPlayableItem);
         rememberCompliantItems(playableIncoming);
+        if (activeCategory === 'escola_sabatina' && playableIncoming.length > 0) {
+          // Rescue any Sabbath items that may have been speculatively saved into LAST_SESSION_TOP_KEY in older sessions
+          const incomingSabbathIds = new Set(playableIncoming.map((i) => i.id));
+          const cleanedTop = lastSessionTopRef.current.filter((id) => !incomingSabbathIds.has(id));
+          if (cleanedTop.length !== lastSessionTopRef.current.length) {
+            lastSessionTopRef.current = cleanedTop;
+            try {
+              localStorage.setItem(LAST_SESSION_TOP_KEY, JSON.stringify(cleanedTop));
+            } catch {
+              // Ignore storage quota errors
+            }
+          }
+        }
         const seenSet = seenIdsSetRef.current;
-        const surfacedSet =
-          activeCategory === 'all' ? new Set(lastSessionTopRef.current) : new Set<string>();
-        const surfacedListForFilter =
-          activeCategory === 'all' ? lastSessionTopRef.current : [];
+        const surfacedSet = new Set(lastSessionTopRef.current);
+        const surfacedListForFilter = lastSessionTopRef.current;
         const seenTitleSet = seenTitleKeysSetRef.current;
-        const existingAll = new Set(allShorts.map((i) => i.id));
-        const freshCount = playableIncoming.filter(
-          (i) =>
-            !existingAll.has(i.id) &&
-            !isItemRetired(i, seenSet, surfacedSet, seenTitleSet)
-        ).length;
+        const existingAll = new Set(allShortsRef.current.map((i) => i.id));
+        const freshCount = allowSeenSabbathReview
+          ? playableIncoming.filter((i) => !existingAll.has(i.id)).length
+          : playableIncoming.filter(
+              (i) =>
+                !existingAll.has(i.id) &&
+                !isItemRetired(i, seenSet, surfacedSet, seenTitleSet)
+            ).length;
         const currentVisible = visibleShortsRef.current;
         const currentIdx = activeIndexRef.current;
         const activeId = currentVisible[currentIdx]?.id;
@@ -2012,42 +2107,51 @@ export function App() {
               : prev;
 
           const headIds = new Set(headList.map((i) => i.id));
-          const headTitles = new Set(headList.flatMap((i) => getItemTitleKeys(i.title)));
-
-          const filteredIncoming = playableIncoming.filter(
-            (i) =>
-              !existing.has(i.id) &&
-              !headIds.has(i.id) &&
-              !isItemRetired(i, seenSet, surfacedSet, seenTitleSet) &&
-              !getItemTitleKeys(i.title).some((k) => headTitles.has(k))
+          const headTitles = new Set(
+            headList.flatMap((i) => getItemTitleKeys(i.title, i.category))
           );
+
+          const filteredIncoming = allowSeenSabbathReview
+            ? playableIncoming.filter(
+                (i) =>
+                  !existing.has(i.id) &&
+                  !headIds.has(i.id) &&
+                  !getItemTitleKeys(i.title, i.category).some((k) => headTitles.has(k))
+              )
+            : playableIncoming.filter(
+                (i) =>
+                  !existing.has(i.id) &&
+                  !headIds.has(i.id) &&
+                  !isItemRetired(i, seenSet, surfacedSet, seenTitleSet) &&
+                  !getItemTitleKeys(i.title, i.category).some((k) => headTitles.has(k))
+              );
           const filteredTail = tail.filter(
             (i) =>
               isCurrentDayPlayableItem(i) &&
               !headIds.has(i.id) &&
               !isItemRetired(i, seenSet, surfacedSet, seenTitleSet) &&
-              !getItemTitleKeys(i.title).some((k) => headTitles.has(k))
+              !getItemTitleKeys(i.title, i.category).some((k) => headTitles.has(k))
           );
 
-          const tailUnseenCombined = filterFreshUnseenItems(
-            [...filteredIncoming, ...filteredTail],
-            seenIdsRef.current,
-            surfacedListForFilter,
-            seenTitleKeysRef.current
-          );
-          const { primaryItems: safeTailPrimary, tailReserveItems: safeTailReserve } =
-            ensureNonEmptyCategories(
-              tailUnseenCombined,
-              [...playableIncoming, ...prev, ...compliantBackupRef.current].filter(
-                isCurrentDayPlayableItem
-              ),
-              seenIdsRef.current,
-              activeCategory
-            );
+          const tailUnseenCombined = allowSeenSabbathReview
+            ? [
+                ...filteredIncoming,
+                ...filterFreshUnseenItems(
+                  filteredTail,
+                  seenIdsRef.current,
+                  surfacedListForFilter,
+                  seenTitleKeysRef.current
+                ),
+              ]
+            : filterFreshUnseenItems(
+                [...filteredIncoming, ...filteredTail],
+                seenIdsRef.current,
+                surfacedListForFilter,
+                seenTitleKeysRef.current
+              );
           const nextAll = [
             ...headList,
-            ...buildDiverseFeed(safeTailPrimary, true),
-            ...(safeTailReserve.length > 0 ? buildDiverseFeed(safeTailReserve, true) : []),
+            ...buildDiverseFeed(tailUnseenCombined, true),
           ];
           allShortsRef.current = nextAll;
           writeCachedFeedSnapshot(
@@ -2059,19 +2163,19 @@ export function App() {
           return nextAll;
         });
         categoryCursorsRef.current[activeCategory] = data.nextCursor ?? null;
-        const nextHasMore = Boolean(data.hasMore);
+        const nextHasMore =
+          allowSeenSabbathReview
+            ? false
+            : activeCategory === 'escola_sabatina' &&
+              freshCount === 0 &&
+              emptyRetryCountRef.current >= 2
+            ? false
+            : Boolean(data.hasMore);
         setHasMoreByCategory((prev) => ({
           ...prev,
           [activeCategory]: nextHasMore,
         }));
-        const isBoundedDailySabbath =
-          activeCategory === 'escola_sabatina' && playableIncoming.length > 0;
-        if (
-          freshCount === 0 &&
-          !isBoundedDailySabbath &&
-          nextHasMore &&
-          emptyRetryCountRef.current < 4
-        ) {
+        if (freshCount === 0 && nextHasMore && emptyRetryCountRef.current < 4) {
           emptyRetryCountRef.current += 1;
           setPaginationRetryTick((t) => t + 1);
         } else {
@@ -2099,7 +2203,7 @@ export function App() {
   const unseenStockSummary = useMemo(() => {
     const seenSet = seenIdsSetRef.current;
     let unseenCount = 0;
-    const perMainCat: Record<ContentCategory, number> = {
+    const perAllCat: Record<ContentCategory, number> = {
       pregacoes: 0,
       shorts: 0,
       escola_sabatina: 0,
@@ -2111,31 +2215,42 @@ export function App() {
     for (const item of visibleShorts) {
       if (!seenSet.has(item.id)) {
         unseenCount += 1;
-        perMainCat[item.category] += 1;
+      }
+    }
+
+    for (const item of allShorts) {
+      if (!seenSet.has(item.id)) {
+        perAllCat[item.category] += 1;
       }
     }
 
     let minMainUnseen = Infinity;
-    if (activeCategory === 'all') {
-      for (const cat of MAIN_ALL_CATEGORIES) {
-        if (perMainCat[cat] < minMainUnseen) {
-          minMainUnseen = perMainCat[cat];
+    const emptyCategories: ContentCategory[] = [];
+    for (const cat of ALL_CONTENT_CATEGORIES) {
+      if (perAllCat[cat] === 0) {
+        emptyCategories.push(cat);
+      }
+      if (activeCategory === 'all' && MAIN_ALL_CATEGORIES.includes(cat)) {
+        if (perAllCat[cat] < minMainUnseen) {
+          minMainUnseen = perAllCat[cat];
         }
       }
     }
 
-    return { unseenCount, minMainUnseen };
-  }, [visibleShorts, activeCategory]);
+    return { unseenCount, minMainUnseen, emptyCategories };
+  }, [visibleShorts, allShorts, activeCategory]);
+
+  const missingCatTopUpInFlightRef = useRef<Set<ContentCategory>>(new Set());
 
   // Automatically load more videos from YouTube as unseen videos run low or the user approaches the end of any feed,
-  // and fetch a fresh YouTube batch once whenever switching into a specific category.
+  // and fetch a fresh YouTube batch once whenever switching into a specific category or when any category hits 0.
   useEffect(() => {
     if (loading || isRefreshing || isCatalogFetchInFlightRef.current || activeCategory === 'salvos') return;
     if (trimmedSubmittedSearch.length >= 2) return;
     const isDailySabbathSettled =
       activeCategory === 'escola_sabatina' &&
-      visibleShorts.length > 0 &&
-      fetchedCategoryBatchRef.current.has('escola_sabatina');
+      hasMoreByCategory.escola_sabatina === false &&
+      visibleShorts.length > 0;
     const needsCategoryWarmup =
       !trimmedSubmittedSearch &&
       activeCategory !== 'all' &&
@@ -2174,6 +2289,85 @@ export function App() {
     paginationRetryTick,
     loadMoreShorts,
   ]);
+
+  // Proactively top up ANY empty category in background so switching tabs NEVER renders an empty state
+  useEffect(() => {
+    if (loading || isRefreshing || isCatalogFetchInFlightRef.current || trimmedSubmittedSearch.length >= 2) {
+      return;
+    }
+    const targets = unseenStockSummary.emptyCategories.filter(
+      (cat) => !missingCatTopUpInFlightRef.current.has(cat)
+    );
+    if (targets.length === 0) return;
+
+    const nativeApp = isNativeCapacitorApp();
+    if (nativeApp && API_BASE_URL.length === 0) return;
+
+    for (const cat of targets.slice(0, 2)) {
+      missingCatTopUpInFlightRef.current.add(cat);
+      const { seed, randomOffset } = createFeedRequestSeed();
+      const excludeIds = Array.from(
+        new Set([
+          ...seenIdsRef.current.slice(0, 6500),
+          ...(cat === 'escola_sabatina' ? [] : lastSessionTopRef.current.slice(0, 3500)),
+          ...allShortsRef.current.map((i) => i.id),
+        ])
+      ).slice(0, 12000);
+      const excludeTitles = seenTitleKeysRef.current.slice(0, 6000);
+
+      void fetch(`${API_BASE_URL}/api/shorts/more`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          category: cat,
+          exclude: excludeIds,
+          excludeTitles,
+          seed,
+          random_offset: randomOffset,
+        }),
+        signal: AbortSignal.timeout(9000),
+      })
+        .then((res) => (res.ok ? (res.json() as Promise<ShortsApiResponse>) : null))
+        .then((data) => {
+          if (!data || !data.items || data.items.length === 0) return;
+          const topListForFilter = cat === 'escola_sabatina' ? [] : lastSessionTopRef.current;
+          const freshUnseen = filterFreshUnseenItems(
+            data.items.filter(isCurrentDayPlayableItem),
+            seenIdsRef.current,
+            topListForFilter,
+            seenTitleKeysRef.current
+          );
+          if (freshUnseen.length === 0) return;
+          setAllShorts((prev) => {
+            const existingIds = new Set(prev.map((i) => i.id));
+            const existingTitles = new Set(
+              prev.flatMap((i) => getItemTitleKeys(i.title, i.category))
+            );
+            const additions = freshUnseen.filter(
+              (item) =>
+                !existingIds.has(item.id) &&
+                !getItemTitleKeys(item.title, item.category).some((k) => existingTitles.has(k))
+            );
+            if (additions.length === 0) return prev;
+            const next = [...prev, ...additions];
+            allShortsRef.current = next;
+            writeCachedFeedSnapshot(
+              next,
+              seenIdsSetRef.current,
+              new Set(lastSessionTopRef.current),
+              seenTitleKeysSetRef.current
+            );
+            return next;
+          });
+        })
+        .catch(() => {})
+        .finally(() => {
+          window.setTimeout(() => {
+            missingCatTopUpInFlightRef.current.delete(cat);
+          }, 25_000);
+        });
+    }
+  }, [loading, isRefreshing, trimmedSubmittedSearch, unseenStockSummary.emptyCategories]);
 
   const handleSelectCategory = useCallback(
     (cat: ShortCategory) => {
@@ -2276,12 +2470,16 @@ export function App() {
       hiddenAtRef.current = null;
       if (
         hiddenAt !== null &&
-        Date.now() - hiddenAt > 90_000 &&
+        Date.now() - hiddenAt > 60_000 &&
         !submittedSearchQuery.trim() &&
-        activeCategory !== 'salvos' &&
-        activeIndex === 0
+        activeCategory !== 'salvos'
       ) {
-        reshuffleUnseenFeed(activeCategory);
+        if (activeIndex === 0) {
+          reshuffleUnseenFeed(activeCategory);
+        }
+        if (!isCatalogFetchInFlightRef.current && !isLoadingMoreRef.current) {
+          void loadShorts(false);
+        }
       }
     };
     window.addEventListener('pageshow', handlePageShow);
@@ -2290,7 +2488,7 @@ export function App() {
       window.removeEventListener('pageshow', handlePageShow);
       document.removeEventListener('visibilitychange', handleVisibilityResume);
     };
-  }, [activeCategory, activeIndex, submittedSearchQuery, reshuffleUnseenFeed]);
+  }, [activeCategory, activeIndex, submittedSearchQuery, reshuffleUnseenFeed, loadShorts]);
 
   const scrollToIndex = useCallback((targetIdx: number) => {
     const total = visibleShortsRef.current.length;
@@ -2370,12 +2568,12 @@ export function App() {
     const activeShort = visibleShorts[activeIndex];
     const previousShort = prevActiveShortRef.current;
     if (previousShort && previousShort.id !== activeShort?.id) {
-      markShortSeen(previousShort.id, previousShort.title);
+      markShortSeen(previousShort.id, previousShort.title, previousShort.category);
     }
     prevActiveShortRef.current = activeShort;
     if (!activeShort) return;
 
-    markShortSeen(activeShort.id, activeShort.title);
+    markShortSeen(activeShort.id, activeShort.title, activeShort.category);
 
     // After the 360ms slide transition settles, drop already-played items earlier in the queue
     // while keeping up to 1 immediate back-swipe item so played catalog stays continuously fresh.
@@ -2473,10 +2671,12 @@ export function App() {
       markShortsSeenBatch(displayedAndHead);
     }
     const surfacedInView = Array.from(
-      new Set([
-        ...currentVisible.slice(0, Math.max(currentIdx + 30, 60)).map((i) => i.id),
-        ...allShortsRef.current.slice(0, 120).map((i) => i.id),
-      ])
+      new Set(
+        currentVisible
+          .slice(0, Math.max(currentIdx + 16, 24))
+          .filter((i, idx) => i.category !== 'escola_sabatina' || idx <= currentIdx + 1)
+          .map((i) => i.id)
+      )
     );
     if (surfacedInView.length > 0) {
       persistNextSessionTopIds(surfacedInView, true);
@@ -2513,7 +2713,7 @@ export function App() {
       const targetItem =
         visibleShortsRef.current.find((i) => i.id === videoId) ??
         allShortsRef.current.find((i) => i.id === videoId);
-      markShortSeen(videoId, targetItem?.title);
+      markShortSeen(videoId, targetItem?.title, targetItem?.category);
       persistNextSessionTopIds([videoId], true);
 
       if (consecutiveUnplayableRef.current >= 4) {
@@ -3550,6 +3750,7 @@ export function App() {
             onClose={() => setNotifModalOpen(false)}
             isSupported={videoNotifications.isSupported}
             supportMode={videoNotifications.supportMode}
+            pushChannelStatus={videoNotifications.pushChannelStatus}
             isStandalone={videoNotifications.isStandalone}
             isNativeApp={videoNotifications.isNativeApp}
             isEmbeddedIframe={videoNotifications.isEmbeddedIframe}

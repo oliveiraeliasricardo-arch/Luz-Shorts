@@ -8,10 +8,12 @@ import {
   getMoreChristianShorts,
   getSearchSuggestions,
   lookupSingleShort,
+  startBackgroundCatalogSync,
   warmCatalogInBackground,
 } from './server/youtubeCurator.ts';
 import {
   getLatestReleasesForSync,
+  getPushDiagnostics,
   getVapidPublicKey,
   initializePushNotifier,
   removePushSubscription,
@@ -35,7 +37,19 @@ function parseExcludeIds(raw: unknown): string[] {
   return list
     .map((s) => s.trim())
     .filter((s) => /^[a-zA-Z0-9_-]{11}$/.test(s))
-    .slice(0, 8000);
+    .slice(0, 15000);
+}
+
+function parseExcludeTitles(raw: unknown): string[] {
+  const list = Array.isArray(raw)
+    ? raw.filter((v): v is string => typeof v === 'string')
+    : typeof raw === 'string'
+      ? raw.split('||')
+      : [];
+  return list
+    .map((s) => s.trim().slice(0, 140))
+    .filter((s) => s.length >= 4)
+    .slice(0, 12000);
 }
 
 async function startServer() {
@@ -115,6 +129,8 @@ function parseOptionalIntParam(raw: unknown): number | undefined {
       q?: unknown;
       refresh?: unknown;
       exclude?: unknown;
+      excludeTitles?: unknown;
+      exclude_titles?: unknown;
       seed?: unknown;
       random_offset?: unknown;
       randomOffset?: unknown;
@@ -126,6 +142,7 @@ function parseOptionalIntParam(raw: unknown): number | undefined {
     const forceRefresh =
       params.refresh === true || params.refresh === '1' || params.refresh === 'true';
     const excludeIds = parseExcludeIds(params.exclude);
+    const excludeTitleKeys = parseExcludeTitles(params.excludeTitles ?? params.exclude_titles);
     const seed = parseOptionalIntParam(params.seed);
     const randomOffset = parseOptionalIntParam(params.random_offset ?? params.randomOffset);
 
@@ -135,6 +152,7 @@ function parseOptionalIntParam(raw: unknown): number | undefined {
         q,
         forceRefresh,
         excludeIds,
+        excludeTitleKeys,
         seed,
         randomOffset,
       });
@@ -155,6 +173,11 @@ function parseOptionalIntParam(raw: unknown): number | undefined {
         q: req.body?.q ?? req.query.q,
         refresh: req.body?.refresh ?? req.query.refresh,
         exclude: req.body?.exclude ?? req.query.exclude,
+        excludeTitles:
+          req.body?.excludeTitles ??
+          req.body?.exclude_titles ??
+          req.query.excludeTitles ??
+          req.query.exclude_titles,
         seed: req.body?.seed ?? req.query.seed,
         random_offset:
           req.body?.random_offset ??
@@ -172,6 +195,8 @@ function parseOptionalIntParam(raw: unknown): number | undefined {
       q?: unknown;
       cursor?: unknown;
       exclude?: unknown;
+      excludeTitles?: unknown;
+      exclude_titles?: unknown;
       seed?: unknown;
       random_offset?: unknown;
       randomOffset?: unknown;
@@ -182,6 +207,7 @@ function parseOptionalIntParam(raw: unknown): number | undefined {
     const q = typeof params.q === 'string' ? params.q : '';
     const cursor = typeof params.cursor === 'string' ? params.cursor : undefined;
     const excludeIds = parseExcludeIds(params.exclude);
+    const excludeTitleKeys = parseExcludeTitles(params.excludeTitles ?? params.exclude_titles);
     const seed = parseOptionalIntParam(params.seed);
     const randomOffset = parseOptionalIntParam(params.random_offset ?? params.randomOffset);
 
@@ -191,6 +217,7 @@ function parseOptionalIntParam(raw: unknown): number | undefined {
         q,
         cursor,
         excludeIds,
+        excludeTitleKeys,
         seed,
         randomOffset,
       });
@@ -211,6 +238,11 @@ function parseOptionalIntParam(raw: unknown): number | undefined {
         q: req.body?.q ?? req.query.q,
         cursor: req.body?.cursor ?? req.query.cursor,
         exclude: req.body?.exclude ?? req.query.exclude,
+        excludeTitles:
+          req.body?.excludeTitles ??
+          req.body?.exclude_titles ??
+          req.query.excludeTitles ??
+          req.query.exclude_titles,
         seed: req.body?.seed ?? req.query.seed,
         random_offset:
           req.body?.random_offset ??
@@ -254,6 +286,13 @@ function parseOptionalIntParam(raw: unknown): number | undefined {
     res.json({
       enabled: true,
       publicKey: getVapidPublicKey(),
+    });
+  });
+
+  app.get('/api/push/status', (_req, res) => {
+    res.json({
+      ok: true,
+      ...getPushDiagnostics(),
     });
   });
 
@@ -334,6 +373,7 @@ function parseOptionalIntParam(raw: unknown): number | undefined {
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`GraçaPlay server listening on http://0.0.0.0:${PORT}`);
     warmCatalogInBackground();
+    startBackgroundCatalogSync();
     initializePushNotifier(fetchLatestNewVideoCandidates);
   });
 }

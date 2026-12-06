@@ -14,10 +14,13 @@ import {
   decodeXmlEntities,
   deduplicateShorts,
   extractLengthSecondsFromWatchHtml,
+  extractSabbathLessonNumber,
   fetchCuratedRssWithAdapter,
   formatFilteredResponse,
   getDiversityActorKey,
+  getItemDedupeKeys,
   getSaoPauloDateInfo,
+  isCurrentSabbathSchoolLessonForToday,
   isEligibleSabbathSchoolShort,
   isIncompletePregacaoEntry,
   isNovoHinarioAdventistaItem,
@@ -27,6 +30,7 @@ import {
   normalizeContentCategory,
   parseChannelRssXml,
   parseIso8601DurationSeconds,
+  resolveActiveSabbathLessonNumber,
 } from '../src/shared/curatorCore.ts';
 
 const CACHE_TTL_MS = 15 * 60 * 1000;
@@ -290,6 +294,7 @@ interface PaginationSessionState {
   playlistStates: Record<string, { nextPageToken?: string | null; done?: boolean }>;
   round: number;
   seenIds: Set<string>;
+  seenTitleKeys: Set<string>;
   searchToken?: string | null;
   rssPage: number;
   discoveryByCategory: Partial<Record<ContentCategory, CategoryDiscoveryCursor>>;
@@ -389,6 +394,12 @@ function getDiscoveryQueriesForCategory(category: ContentCategory): string[] {
     `pastor escola sabatina ${wd} feira ${dd} de ${mes} ${yyyy}`,
     `pr dudu batista licao adultos ${dd} de ${mes}`,
     `pastor comentario licao escola sabatina ${wd} ${dd}/${mm}`,
+    `leandro quadros licao escola sabatina`,
+    `pr paulo dresch escola sabatina licao`,
+    `pr samuel ramos escola sabatina`,
+    `safeliz resumao licao escola sabatina`,
+    `licoes da biblia escola sabatina semana`,
+    `pastor escola sabatina licao adultos semana ${mes} ${yyyy}`,
   ];
 }
 
@@ -427,16 +438,29 @@ function isCurrentDayEligibleItem(item: ChristianShort): boolean {
   ) {
     return false;
   }
-  return (
-    item.category !== 'escola_sabatina' ||
-    isEligibleSabbathSchoolShort({
-      title: item.title,
-      description: item.description,
-      channelId: item.channelId,
-      channelTitle: item.channelTitle,
-      publishedAt: item.publishedAt,
-    })
-  );
+  if (item.category !== 'escola_sabatina') {
+    return true;
+  }
+  const meta = {
+    title: item.title,
+    description: item.description,
+    channelId: item.channelId,
+    channelTitle: item.channelTitle,
+    publishedAt: item.publishedAt,
+  };
+  if (!isEligibleSabbathSchoolShort(meta)) {
+    return false;
+  }
+  if (!isCurrentSabbathSchoolLessonForToday(meta) && cachedCatalog?.items.length) {
+    const itemLessonNum = extractSabbathLessonNumber(item.title);
+    if (itemLessonNum !== null) {
+      const activeNum = resolveActiveSabbathLessonNumber(cachedCatalog.items);
+      if (activeNum !== null && itemLessonNum !== activeNum) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 function getFreshWatchUpcomingCached(videoId: string): boolean | null {
@@ -669,7 +693,8 @@ function selectBalancedFeedSlice(
   excludeSet: Set<string>,
   perCategoryLimit = 45,
   randomOffset = 0,
-  seed?: number
+  seed?: number,
+  excludeTitleSet?: Set<string>
 ): ChristianShort[] {
   const categories: ContentCategory[] = [
     'pregacoes',
@@ -688,8 +713,16 @@ function selectBalancedFeedSlice(
     feliz7play: [],
   };
 
+  const selectedIds = new Set<string>();
+  const selectedTitleKeys = new Set<string>();
+
   for (const item of orderedItems) {
-    if (excludeSet.has(item.id)) continue;
+    if (excludeSet.has(item.id) || selectedIds.has(item.id)) continue;
+    const dedupeKeys = getItemDedupeKeys(item);
+    if (excludeTitleSet && dedupeKeys.some((k) => excludeTitleSet.has(k))) continue;
+    if (dedupeKeys.some((k) => selectedTitleKeys.has(k))) continue;
+    selectedIds.add(item.id);
+    for (const k of dedupeKeys) selectedTitleKeys.add(k);
     byCategory[item.category].push(item);
   }
 
@@ -755,19 +788,38 @@ function selectBalancedFeedSlice(
     const nowSliceMs = Date.now();
     const recentThresholdMs = nowSliceMs - 60 * 24 * 60 * 60 * 1000;
     const actorBuckets = [...byActor.values()].map((b) =>
-      [...b].sort((a, bItem) => bItem.publishedAt.localeCompare(a.publishedAt))
+      [...b].sort((a, bItem) => {
+        if (cat === 'escola_sabatina') {
+          const aToday = isCurrentSabbathSchoolLessonForToday(a) ? 1 : 0;
+          const bToday = isCurrentSabbathSchoolLessonForToday(bItem) ? 1 : 0;
+          if (aToday !== bToday) return bToday - aToday;
+        }
+        return bItem.publishedAt.localeCompare(a.publishedAt);
+      })
     );
-    // Keep freshest channels/actors at the front and vary ONLY within same recency tier & recent window
-    actorBuckets.sort((a, b) =>
-      (b[0]?.publishedAt || '').localeCompare(a[0]?.publishedAt || '')
-    );
+    // Keep freshest channels/actors at the front (and today's lessons ahead of weekly reserve for Escola Sabatina)
+    actorBuckets.sort((a, b) => {
+      if (cat === 'escola_sabatina') {
+        const aHasToday = a[0] && isCurrentSabbathSchoolLessonForToday(a[0]) ? 1 : 0;
+        const bHasToday = b[0] && isCurrentSabbathSchoolLessonForToday(b[0]) ? 1 : 0;
+        if (aHasToday !== bHasToday) return bHasToday - aHasToday;
+      }
+      return (b[0]?.publishedAt || '').localeCompare(a[0]?.publishedAt || '');
+    });
     if (actorBuckets.length > 1 && entropy > 0) {
-      const freshTierEnd = actorBuckets.findIndex((b) => {
-        const ms = Date.parse(b[0]?.publishedAt || '');
-        return !Number.isFinite(ms) || ms < recentThresholdMs;
-      });
+      const todayBucketCount =
+        cat === 'escola_sabatina'
+          ? actorBuckets.filter((b) => b[0] && isCurrentSabbathSchoolLessonForToday(b[0])).length
+          : 0;
+      const freshTierEnd =
+        cat === 'escola_sabatina' && todayBucketCount > 0
+          ? todayBucketCount
+          : actorBuckets.findIndex((b) => {
+              const ms = Date.parse(b[0]?.publishedAt || '');
+              return !Number.isFinite(ms) || ms < recentThresholdMs;
+            });
       const rotateActorLimit =
-        freshTierEnd > 1 ? freshTierEnd : Math.min(actorBuckets.length, 8);
+        freshTierEnd > 1 ? freshTierEnd : cat === 'escola_sabatina' ? todayBucketCount : Math.min(actorBuckets.length, 8);
       if (rotateActorLimit > 1) {
         const shift = (entropy + catIdx * 13) % rotateActorLimit;
         const head = actorBuckets.slice(0, rotateActorLimit);
@@ -776,7 +828,7 @@ function selectBalancedFeedSlice(
       }
       for (let bIdx = 0; bIdx < actorBuckets.length; bIdx++) {
         const b = actorBuckets[bIdx];
-        if (b.length > 1) {
+        if (b.length > 1 && cat !== 'escola_sabatina') {
           let recentCount = 0;
           for (const item of b) {
             const ms = Date.parse(item.publishedAt);
@@ -929,7 +981,8 @@ function createPaginationCursor(
   initialIds: string[],
   searchToken: string | null = null,
   seedPlaylistTokens: Record<string, string | null> = {},
-  seedOffset = 0
+  seedOffset = 0,
+  initialTitleKeys: string[] = []
 ): string {
   prunePaginationSessions();
   const cursor = crypto.randomUUID();
@@ -963,6 +1016,7 @@ function createPaginationCursor(
     playlistStates: seededPlaylists,
     round: normalizedOffset % 7,
     seenIds: new Set(initialIds),
+    seenTitleKeys: new Set(initialTitleKeys),
     searchToken,
     rssPage: 1,
     discoveryByCategory,
@@ -2660,6 +2714,7 @@ async function fetchInitialDiscoveryExtras(
     playlistStates: {},
     round: 0,
     seenIds: excludeIds,
+    seenTitleKeys: new Set<string>(),
     rssPage: 1,
     discoveryByCategory: {},
     allCycleIdx: 0,
@@ -3192,6 +3247,10 @@ async function enrichCatalogDepth(
   }
 }
 
+const BACKGROUND_SYNC_INTERVAL_MS = 3 * 60 * 1000;
+let backgroundSyncHandle: ReturnType<typeof setInterval> | null = null;
+let backgroundSyncInFlight: Promise<void> | null = null;
+
 export function warmCatalogInBackground(): void {
   if (cachedCatalog && Date.now() - cachedCatalog.fetchedAtMs < CACHE_TTL_MS) {
     return;
@@ -3213,18 +3272,171 @@ export function warmCatalogInBackground(): void {
     });
 }
 
+async function runBackgroundCatalogSyncTick(): Promise<void> {
+  if (backgroundSyncInFlight) return backgroundSyncInFlight;
+  backgroundSyncInFlight = (async () => {
+    try {
+      const apiKey = process.env.YOUTUBE_API_KEY?.trim() || '';
+      const apiKeyConfigured = apiKey.length > 0;
+      if (!cachedCatalog) {
+        warmCatalogInBackground();
+        if (inFlightCatalogPromise) {
+          await inFlightCatalogPromise.catch(() => null);
+        }
+        if (!cachedCatalog) return;
+      }
+
+      const [freshRss, sabbathRss] = await Promise.all([
+        fetchFromCuratedRss(0, 3200, { maxWatchChecks: 0 }).catch(() => [] as ChristianShort[]),
+        fetchSabbathSchoolRssFeeds(2500, { maxWatchChecks: 4 }).catch(() => [] as ChristianShort[]),
+      ]);
+      lastFreshRssSyncAtMs = Date.now();
+
+      const additions: ChristianShort[] = [...sabbathRss];
+      const existingIds = new Set(cachedCatalog.items.map((i) => i.id));
+      const newRssForApi = new Map<string, CandidateVideo>();
+
+      for (const item of freshRss) {
+        if (existingIds.has(item.id)) continue;
+        if (isYoutubeApiUsable(apiKey)) {
+          newRssForApi.set(item.id, {
+            id: item.id,
+            title: item.title,
+            description: item.description,
+            channelId: item.channelId,
+            channelTitle: item.channelTitle,
+            publishedAt: item.publishedAt,
+            thumbnailUrl: item.thumbnailUrl,
+            hintCategory: item.category,
+          });
+        } else {
+          additions.push(item);
+          existingIds.add(item.id);
+        }
+      }
+
+      if (newRssForApi.size > 0 && isYoutubeApiUsable(apiKey)) {
+        const verified = await hydrateAndVerifyCandidates(apiKey, newRssForApi).catch(
+          () => [] as ChristianShort[]
+        );
+        for (const item of verified) {
+          if (!existingIds.has(item.id)) {
+            additions.push(item);
+            existingIds.add(item.id);
+          }
+        }
+      }
+
+      const allCats: ContentCategory[] = [
+        'pregacoes',
+        'shorts',
+        'escola_sabatina',
+        'louvores',
+        'testemunhos',
+        'feliz7play',
+      ];
+      const countsByCat: Record<ContentCategory, number> = {
+        pregacoes: 0,
+        shorts: 0,
+        escola_sabatina: 0,
+        louvores: 0,
+        testemunhos: 0,
+        feliz7play: 0,
+      };
+      for (const item of cachedCatalog.items) {
+        countsByCat[item.category] += 1;
+      }
+
+      const sparseCats = allCats.filter((c) => countsByCat[c] < (c === 'louvores' ? 50 : 35));
+      if (sparseCats.length > 0) {
+        const syncState: PaginationSessionState = {
+          createdAtMs: Date.now(),
+          playlistStates: {},
+          round: Math.floor(Date.now() / 60_000) % 10,
+          seenIds: new Set(existingIds),
+          seenTitleKeys: new Set<string>(),
+          rssPage: 1,
+          discoveryByCategory: {},
+          allCycleIdx: 0,
+        };
+        const discoveryPromises = sparseCats.map((cat) =>
+          fetchCategoryDiscoveryPage(isYoutubeApiUsable(apiKey) ? apiKey : '', cat, syncState)
+        );
+        const settled = await Promise.allSettled(discoveryPromises);
+        for (const r of settled) {
+          if (r.status !== 'fulfilled') continue;
+          for (const item of r.value) {
+            if (!existingIds.has(item.id)) {
+              existingIds.add(item.id);
+              additions.push(item);
+            }
+          }
+        }
+      }
+
+      if (additions.length > 0 && cachedCatalog) {
+        cachedCatalog.items = mergeIntoCatalogPool(additions, cachedCatalog.items);
+      }
+
+      // Pre-verify null-duration items in background so user refreshes never block waiting on watch scrapes
+      if (cachedCatalog) {
+        const nullItems = cachedCatalog.items
+          .filter((item) => item.durationSeconds == null && isCurrentDayEligibleItem(item))
+          .slice(0, 35);
+        if (nullItems.length > 0) {
+          const verified = await filterOutUpcomingUnverifiedItems(nullItems, {
+            maxChecks: isYoutubeApiUsable(apiKey) ? 35 : 8,
+          }).catch(() => [] as ChristianShort[]);
+          if (verified.length > 0 && cachedCatalog) {
+            const byId = new Map(verified.map((v) => [v.id, v]));
+            cachedCatalog.items = cachedCatalog.items.map((item) => byId.get(item.id) ?? item);
+          }
+        }
+        cachedCatalog.fetchedAt = new Date().toISOString();
+        cachedCatalog.fetchedAtMs = Date.now();
+        cachedCatalog.sourceMode = isYoutubeApiUsable(apiKey)
+          ? 'youtube_api'
+          : apiKeyConfigured
+            ? cachedCatalog.sourceMode
+            : 'curated_rss';
+      }
+    } catch {
+      // Keep warm catalog intact on transient background sync errors
+    }
+  })().finally(() => {
+    backgroundSyncInFlight = null;
+  });
+  return backgroundSyncInFlight;
+}
+
+export function startBackgroundCatalogSync(): void {
+  if (backgroundSyncHandle) {
+    clearInterval(backgroundSyncHandle);
+    backgroundSyncHandle = null;
+  }
+  setTimeout(() => {
+    void runBackgroundCatalogSyncTick();
+  }, 20_000);
+  backgroundSyncHandle = setInterval(() => {
+    void runBackgroundCatalogSyncTick();
+  }, BACKGROUND_SYNC_INTERVAL_MS);
+}
+
 export async function fetchLatestNewVideoCandidates(): Promise<ChristianShort[]> {
   if (latestCandidatesCache && Date.now() - latestCandidatesCache.fetchedAtMs < 60_000) {
     return latestCandidatesCache.items;
   }
   const apiKey = process.env.YOUTUBE_API_KEY?.trim() || '';
-  const rssLatest = await fetchFromCuratedRss(0, 4500).catch(() => [] as ChristianShort[]);
+  const [rssLatest, sabbathLatest] = await Promise.all([
+    fetchFromCuratedRss(0, 4500).catch(() => [] as ChristianShort[]),
+    fetchSabbathSchoolRssFeeds(2800, { maxWatchChecks: 6 }).catch(() => [] as ChristianShort[]),
+  ]);
   const catalogById = new Map<string, ChristianShort>();
   for (const item of cachedCatalog?.items ?? []) {
     catalogById.set(item.id, item);
   }
 
-  let verifiedRss: ChristianShort[] = [];
+  let verifiedRss: ChristianShort[] = [...sabbathLatest];
   if (isYoutubeApiUsable(apiKey) && rssLatest.length > 0) {
     const unverifiedMap = new Map<string, CandidateVideo>();
     for (const item of rssLatest) {
@@ -3254,7 +3466,11 @@ export async function fetchLatestNewVideoCandidates(): Promise<ChristianShort[]>
       }
     }
   } else {
-    verifiedRss = rssLatest;
+    verifiedRss.push(...rssLatest);
+  }
+
+  if (cachedCatalog && sabbathLatest.length > 0) {
+    cachedCatalog.items = mergeIntoCatalogPool(sabbathLatest, cachedCatalog.items);
   }
 
   const merged = new Map<string, ChristianShort>();
@@ -3285,6 +3501,7 @@ export async function getCuratedChristianShorts(options: {
   q?: string;
   forceRefresh?: boolean;
   excludeIds?: string[];
+  excludeTitleKeys?: string[];
   seed?: number;
   randomOffset?: number;
 }): Promise<ShortsApiResponse> {
@@ -3293,6 +3510,10 @@ export async function getCuratedChristianShorts(options: {
   const nowMs = Date.now();
   const trimmedQuery = (options.q || '').trim();
   const clientExcludeSet = new Set(options.excludeIds ?? []);
+  const clientExcludeTitleSet = new Set(options.excludeTitleKeys ?? []);
+  const isExcludedByClient = (item: Pick<ChristianShort, 'id' | 'title' | 'category'>): boolean =>
+    clientExcludeSet.has(item.id) ||
+    getItemDedupeKeys(item).some((k) => clientExcludeTitleSet.has(k));
   const seedParam = options.seed;
   const randomOffsetParam = options.randomOffset ?? 0;
   const requestEntropy = Math.abs((seedParam ?? 0) + randomOffsetParam);
@@ -3365,17 +3586,17 @@ export async function getCuratedChristianShorts(options: {
       'testemunhos',
       'feliz7play',
     ];
-    const totalUnseenInPool = poolItems.filter((i) => !clientExcludeSet.has(i.id)).length;
+    const totalUnseenInPool = poolItems.filter((i) => !isExcludedByClient(i)).length;
     const unseenCountByCat = cats.reduce(
       (acc, c) => {
-        acc[c] = poolItems.filter((i) => i.category === c && !clientExcludeSet.has(i.id)).length;
+        acc[c] = poolItems.filter((i) => i.category === c && !isExcludedByClient(i)).length;
         return acc;
       },
       {} as Record<ContentCategory, number>
     );
     const unseenPregacoesActors = new Set(
       poolItems
-        .filter((i) => i.category === 'pregacoes' && !clientExcludeSet.has(i.id))
+        .filter((i) => i.category === 'pregacoes' && !isExcludedByClient(i))
         .map(getDiversityActorKey)
     ).size;
     const lowPreacherDiversity = unseenPregacoesActors < 8;
@@ -3679,20 +3900,22 @@ export async function getCuratedChristianShorts(options: {
       'escola_sabatina',
       'louvores',
       'testemunhos',
+      'feliz7play',
     ];
     const lowMainCategoryStock = validReqCat
-      ? unseenCountByCat[validReqCat] < (validReqCat === 'escola_sabatina' ? 4 : 14)
+      ? unseenCountByCat[validReqCat] < (validReqCat === 'escola_sabatina' ? 4 : 12)
       : mainAllCats.some(
           (c) =>
-            unseenCountByCat[c] < (c === 'escola_sabatina' ? 3 : c === 'testemunhos' ? 6 : 12)
+            unseenCountByCat[c] <
+            (c === 'escola_sabatina' ? 3 : c === 'feliz7play' || c === 'testemunhos' ? 5 : 12)
         );
     const hasImmediateFeed = validReqCat
       ? !options.forceRefresh &&
-        unseenCountByCat[validReqCat] >= (validReqCat === 'escola_sabatina' ? 1 : 8)
+        unseenCountByCat[validReqCat] >= (validReqCat === 'escola_sabatina' ? 1 : 6)
       : !options.forceRefresh &&
         totalUnseenInPool >= 20 &&
         mainAllCats.every(
-          (c) => unseenCountByCat[c] >= (c === 'escola_sabatina' ? 1 : c === 'testemunhos' ? 2 : 3)
+          (c) => unseenCountByCat[c] >= (c === 'escola_sabatina' ? 1 : 2)
         ) &&
         unseenPregacoesActors >= 4;
 
@@ -3706,21 +3929,15 @@ export async function getCuratedChristianShorts(options: {
       const warmPlentyUnseen =
         hasWarmCatalog &&
         (validReqCat
-          ? unseenCountByCat[validReqCat] >= 15
-          : totalUnseenInPool >= 50 && !lowMainCategoryStock);
+          ? unseenCountByCat[validReqCat] >= 12
+          : totalUnseenInPool >= 40 && !lowMainCategoryStock);
       const waitBudgetMs = warmPlentyUnseen
-        ? shouldCheckFreshRssNow
-          ? 700
-          : 450
-        : options.forceRefresh
-        ? 1300
+        ? 450
+        : hasWarmCatalog
+        ? 750
         : validReqCat && unseenCountByCat[validReqCat] < 6
-        ? 1500
-        : totalUnseenInPool < 15
-        ? 1500
-        : shouldCheckFreshRssNow
-        ? 1100
-        : 900;
+        ? 1250
+        : 1050;
       lastReopenReplenishAtMs = Date.now();
       const replenishPromise = runReopenReplenish();
       reopenAdditions = await raceWithTimeout(
@@ -3745,10 +3962,10 @@ export async function getCuratedChristianShorts(options: {
     const recentCutoffMs = Date.now() - 45 * 24 * 60 * 60 * 1000;
     const combinedUnseenMap = new Map<string, ChristianShort>();
     for (const item of reopenAdditions) {
-      if (!clientExcludeSet.has(item.id)) combinedUnseenMap.set(item.id, item);
+      if (!isExcludedByClient(item)) combinedUnseenMap.set(item.id, item);
     }
     for (const item of poolItems) {
-      if (!clientExcludeSet.has(item.id) && !combinedUnseenMap.has(item.id)) {
+      if (!isExcludedByClient(item) && !combinedUnseenMap.has(item.id)) {
         combinedUnseenMap.set(item.id, item);
       }
     }
@@ -3790,18 +4007,13 @@ export async function getCuratedChristianShorts(options: {
   const sanitizedPoolItems = poolItems.filter(
     (item) =>
       !isUpcomingOrPremiereEntry(item.title, item.description, item.publishedAt) &&
-      isCurrentDayEligibleItem(item)
+      isCurrentDayEligibleItem(item) &&
+      (trimmedQuery.length >= 2 || !isExcludedByClient(item))
   );
   const baseItems =
-    !trimmedQuery && (clientExcludeSet.size > 0 || options.forceRefresh)
+    !trimmedQuery && (clientExcludeSet.size > 0 || clientExcludeTitleSet.size > 0 || options.forceRefresh)
       ? sanitizedPoolItems
-      : buildDiverseFeed(
-          trimmedQuery.length >= 2
-            ? sanitizedPoolItems
-            : sanitizedPoolItems.filter((item) => !clientExcludeSet.has(item.id)),
-          true,
-          effectiveSeed
-        );
+      : buildDiverseFeed(sanitizedPoolItems, true, effectiveSeed);
 
   // If user searches with a query, query YouTube live (API search.list + multi-angle web search)
   let searchToken: string | null = null;
@@ -3848,10 +4060,11 @@ export async function getCuratedChristianShorts(options: {
   }
 
   const cursor = createPaginationCursor(
-    combinedItems.map((i) => i.id),
+    [...clientExcludeSet],
     searchToken,
     seedPlaylistTokens,
-    requestEntropy
+    requestEntropy,
+    [...clientExcludeTitleSet]
   );
 
   // When searching live on YouTube, merge live YouTube hits + accent-folded token catalog matches,
@@ -3939,73 +4152,116 @@ export async function getCuratedChristianShorts(options: {
     clientExcludeSet,
     45,
     randomOffsetParam,
-    effectiveSeed
+    effectiveSeed,
+    clientExcludeTitleSet
   );
 
-  // Rule-preserving anti-empty safeguard:
-  // If every compliant unseen item for any category has already been watched,
-  // recycle the least-recently-watched compliant items ONLY for the depleted category
-  // (never relaxing doctrinal, today+pastor, zero-premiere, or complete-sermon rules).
+  // Guarantee ALL requested categories have unseen items WITHOUT ever recycling already-seen videos
   const checkCategories: ContentCategory[] = validReqCat
     ? [validReqCat]
-    : leanFeedItems.length === 0
-    ? ['pregacoes', 'shorts', 'escola_sabatina', 'louvores', 'testemunhos']
-    : ['escola_sabatina'];
-  const excludeOrderList = options.excludeIds ?? [];
-  const recencyRank = new Map<string, number>();
-  excludeOrderList.forEach((id, idx) => recencyRank.set(id, idx));
-
-  const fullRecycleSource = cachedCatalog?.items ?? candidatePoolForSlice;
+    : ['pregacoes', 'shorts', 'escola_sabatina', 'louvores', 'testemunhos', 'feliz7play'];
+  const fullPoolSource = cachedCatalog?.items ?? candidatePoolForSlice;
   const sliceIds = new Set(leanFeedItems.map((i) => i.id));
-  for (const cat of checkCategories) {
-    const presentCount = leanFeedItems.filter((i) => i.category === cat).length;
-    if (presentCount > 0) continue;
-    let eligibleRecycled = fullRecycleSource
-      .filter((item) => {
-        if (item.category !== cat || sliceIds.has(item.id)) return false;
-        if (isUpcomingOrPremiereEntry(item.title, item.description, item.publishedAt)) return false;
-        if (!isCurrentDayEligibleItem(item)) return false;
-        return isWithinCategoryDuration(
-          item.category,
-          item.durationSeconds,
-          item.title,
-          item.channelId,
-          false
-        );
-      })
-      .sort((a, b) => (recencyRank.get(b.id) ?? 0) - (recencyRank.get(a.id) ?? 0))
-      .slice(0, cat === 'escola_sabatina' ? 12 : 12);
+  const sliceTitleKeys = new Set<string>();
+  for (const existing of leanFeedItems) {
+    for (const k of getItemDedupeKeys(existing)) sliceTitleKeys.add(k);
+  }
 
-    if (eligibleRecycled.length === 0 && cat === 'escola_sabatina') {
-      const emergencySabbath = await fetchSabbathSchoolRssFeeds(2200, { maxWatchChecks: 8 }).catch(
-        () => [] as ChristianShort[]
-      );
-      if (emergencySabbath.length > 0) {
-        if (cachedCatalog) {
-          cachedCatalog.items = mergeIntoCatalogPool(emergencySabbath, cachedCatalog.items);
-        }
-        eligibleRecycled = emergencySabbath
-          .filter((item) => item.category === 'escola_sabatina' && !sliceIds.has(item.id))
-          .sort((a, b) => (recencyRank.get(b.id) ?? 0) - (recencyRank.get(a.id) ?? 0))
-          .slice(0, 12);
+  const pushUnseenToSlice = (item: ChristianShort) => {
+    if (sliceIds.has(item.id) || isExcludedByClient(item)) return false;
+    if (isUpcomingOrPremiereEntry(item.title, item.description, item.publishedAt)) return false;
+    if (!isCurrentDayEligibleItem(item)) return false;
+    if (
+      !isWithinCategoryDuration(
+        item.category,
+        item.durationSeconds,
+        item.title,
+        item.channelId,
+        false
+      )
+    ) {
+      return false;
+    }
+    const keys = getItemDedupeKeys(item);
+    if (keys.some((k) => sliceTitleKeys.has(k))) return false;
+    sliceIds.add(item.id);
+    for (const k of keys) sliceTitleKeys.add(k);
+    leanFeedItems.push(item);
+    return true;
+  };
+
+  const depletedCategories: ContentCategory[] = [];
+  for (const cat of checkCategories) {
+    if (leanFeedItems.some((i) => i.category === cat)) continue;
+    let addedForCat = 0;
+    for (const item of fullPoolSource) {
+      if (item.category !== cat) continue;
+      if (pushUnseenToSlice(item)) {
+        addedForCat += 1;
+        if (addedForCat >= 10) break;
       }
     }
-
-    for (const recycledItem of eligibleRecycled) {
-      sliceIds.add(recycledItem.id);
-      leanFeedItems.push(recycledItem);
+    if (addedForCat === 0) {
+      depletedCategories.push(cat);
     }
   }
 
-  // Synchronously verify only uncached null-duration items (API batch or bounded watch check)
-  // while keeping warm instant app opens non-blocking and verifying in background when API is rate-limited.
+  if (depletedCategories.length > 0) {
+    const emergencyTasks = depletedCategories.map(async (cat) => {
+      const results: ChristianShort[] = [];
+      if (cat === 'escola_sabatina') {
+        const sabbath = await fetchSabbathSchoolRssFeeds(1800, { maxWatchChecks: 4 }).catch(
+          () => [] as ChristianShort[]
+        );
+        results.push(...sabbath);
+      }
+      const tempDiscoveryState: PaginationSessionState = {
+        createdAtMs: Date.now(),
+        playlistStates: {},
+        round: requestEntropy % 7,
+        seenIds: new Set([...clientExcludeSet, ...sliceIds]),
+        seenTitleKeys: new Set([...clientExcludeTitleSet, ...sliceTitleKeys]),
+        rssPage: 1,
+        discoveryByCategory: {},
+        allCycleIdx: 0,
+      };
+      const discovered = await fetchCategoryDiscoveryPage(
+        isYoutubeApiUsable(apiKey) ? apiKey : '',
+        cat,
+        tempDiscoveryState
+      ).catch(() => [] as ChristianShort[]);
+      results.push(...discovered);
+      return results;
+    });
+    const settledEmergency = await raceWithTimeout(
+      Promise.allSettled(emergencyTasks),
+      1500,
+      [] as PromiseSettledResult<ChristianShort[]>[]
+    );
+    const freshBatch: ChristianShort[] = [];
+    for (const r of settledEmergency) {
+      if (r.status !== 'fulfilled') continue;
+      for (const item of r.value) {
+        freshBatch.push(item);
+        if (leanFeedItems.filter((i) => i.category === item.category).length < 10) {
+          pushUnseenToSlice(item);
+        }
+      }
+    }
+    if (freshBatch.length > 0 && cachedCatalog) {
+      cachedCatalog.items = mergeIntoCatalogPool(freshBatch, cachedCatalog.items);
+    }
+  }
+
+  // Synchronously verify only uncached null-duration items (bounded for fast warm refreshes)
+  // and verify remaining items asynchronously in background.
   const allNullItems = leanFeedItems.filter((item) => item.durationSeconds == null);
   if (allNullItems.length > 0) {
-    if (fastOpenFromWarm) {
-      const checkLimit = isYoutubeApiUsable(apiKey) ? 50 : 6;
+    if (fastOpenFromWarm || hasWarmCatalog) {
+      const checkLimit = isYoutubeApiUsable(apiKey) ? 25 : 4;
       void filterOutUpcomingUnverifiedItems(allNullItems, { maxChecks: checkLimit });
     } else {
-      const syncCheckLimit = isYoutubeApiUsable(apiKey) ? 50 : 6;
+      const syncCheckLimit = isYoutubeApiUsable(apiKey) ? 30 : 4;
       const verifiedNull = await filterOutUpcomingUnverifiedItems(allNullItems, {
         maxChecks: syncCheckLimit,
       });
@@ -4016,6 +4272,17 @@ export async function getCuratedChristianShorts(options: {
         .map((item) => verifiedById.get(item.id) ?? item);
     }
   }
+
+  const cursorState = paginationSessions.get(cursor);
+  if (cursorState) {
+    for (const item of leanFeedItems) {
+      cursorState.seenIds.add(item.id);
+      for (const k of getItemDedupeKeys(item)) {
+        cursorState.seenTitleKeys.add(k);
+      }
+    }
+  }
+
   return formatFilteredResponse(
     leanFeedItems,
     sourceMode,
@@ -4033,6 +4300,7 @@ export async function getMoreChristianShorts(options: {
   q?: string;
   cursor?: string;
   excludeIds?: string[];
+  excludeTitleKeys?: string[];
   seed?: number;
   randomOffset?: number;
 }): Promise<ShortsApiResponse> {
@@ -4056,13 +4324,28 @@ export async function getMoreChristianShorts(options: {
       options.excludeIds ?? [],
       null,
       cachedCatalog?.playlistTokens ?? {},
-      requestEntropy
+      requestEntropy,
+      options.excludeTitleKeys ?? []
     );
     state = paginationSessions.get(cursor)!;
   }
   for (const id of options.excludeIds ?? []) {
     state.seenIds.add(id);
   }
+  for (const k of options.excludeTitleKeys ?? []) {
+    state.seenTitleKeys.add(k);
+  }
+
+  const isSeenInSession = (item: Pick<ChristianShort, 'id' | 'title' | 'category'>): boolean =>
+    state!.seenIds.has(item.id) ||
+    getItemDedupeKeys(item).some((k) => state!.seenTitleKeys.has(k));
+
+  const markSeenInSession = (item: Pick<ChristianShort, 'id' | 'title' | 'category'>): void => {
+    state!.seenIds.add(item.id);
+    for (const k of getItemDedupeKeys(item)) {
+      state!.seenTitleKeys.add(k);
+    }
+  };
 
   // Paginated live YouTube search when query is active
   if (trimmedQuery.length >= 2) {
@@ -4284,13 +4567,13 @@ export async function getMoreChristianShorts(options: {
       if (validCat && item.category !== validCat) return;
       if (isAllFeed && item.category === 'feliz7play') return;
       if (!isCurrentDayEligibleItem(item)) return;
-      if (state!.seenIds.has(item.id)) return;
+      if (isSeenInSession(item)) return;
       const actorKey = getDiversityActorKey(item);
       const chKey = item.channelId || item.channelTitle;
       const actorCount = actorCountsInBatch.get(actorKey) ?? 0;
       const chCount = channelCountsInBatch.get(chKey) ?? 0;
       if (actorCount < maxActorPerPage && chCount < maxChannelPerPage) {
-        state!.seenIds.add(item.id);
+        markSeenInSession(item);
         collected.push(item);
         actorCountsInBatch.set(actorKey, actorCount + 1);
         channelCountsInBatch.set(chKey, chCount + 1);
@@ -4496,8 +4779,8 @@ export async function getMoreChristianShorts(options: {
     if (collected.length < 8 && overflowCollected.length > 0) {
       for (const item of overflowCollected) {
         if (collected.length >= 16) break;
-        if (!state.seenIds.has(item.id)) {
-          state.seenIds.add(item.id);
+        if (!isSeenInSession(item)) {
+          markSeenInSession(item);
           collected.push(item);
         }
       }
@@ -4532,13 +4815,13 @@ export async function getMoreChristianShorts(options: {
     if (validCat && item.category !== validCat) return;
     if (isAllFeed && item.category === 'feliz7play') return;
     if (!isCurrentDayEligibleItem(item)) return;
-    if (state!.seenIds.has(item.id)) return;
+    if (isSeenInSession(item)) return;
     const actorKey = getDiversityActorKey(item);
     const chKey = item.channelId || item.channelTitle;
     const actorCount = fallbackActorCounts.get(actorKey) ?? 0;
     const chCount = fallbackChannelCounts.get(chKey) ?? 0;
     if (actorCount < fallbackMaxActor && chCount < fallbackMaxChannel) {
-      state!.seenIds.add(item.id);
+      markSeenInSession(item);
       fresh.push(item);
       fallbackActorCounts.set(actorKey, actorCount + 1);
       fallbackChannelCounts.set(chKey, chCount + 1);
@@ -4566,18 +4849,7 @@ export async function getMoreChristianShorts(options: {
         pushFallbackItem(item);
       }
     }
-    if (
-      validCat &&
-      fresh.length < 8 &&
-      !(
-        validCat === 'escola_sabatina' &&
-        fresh.length === 0 &&
-        (cachedCatalog?.items.some(
-          (item) => item.category === 'escola_sabatina' && isCurrentDayEligibleItem(item)
-        ) ??
-          false)
-      )
-    ) {
+    if (validCat && fresh.length < 8) {
       const targetWaveCats: ContentCategory[] = [validCat, validCat, validCat] as ContentCategory[];
       const secondWave = await Promise.allSettled(
         targetWaveCats.map((cat) => fetchCategoryDiscoveryPage('', cat, state))
@@ -4651,8 +4923,8 @@ export async function getMoreChristianShorts(options: {
   if (fresh.length < 8 && fallbackOverflow.length > 0) {
     for (const item of fallbackOverflow) {
       if (fresh.length >= 16) break;
-      if (!state.seenIds.has(item.id)) {
-        state.seenIds.add(item.id);
+      if (!isSeenInSession(item)) {
+        markSeenInSession(item);
         fresh.push(item);
       }
     }
@@ -4666,40 +4938,47 @@ export async function getMoreChristianShorts(options: {
     { maxChecks: 48 }
   );
 
-  // Rule-preserving anti-empty safeguard when paginating a category with all unseen items consumed
+  // Strictly pull unseen reserve items from catalog or fresh discovery without EVER recycling seen items
   if (safeFresh.length === 0) {
-    const excludeOrderList = options.excludeIds ?? [];
-    const recencyRank = new Map<string, number>();
-    excludeOrderList.forEach((id, idx) => recencyRank.set(id, idx));
     const fallbackCats: ContentCategory[] = validCat
       ? [validCat]
       : ['pregacoes', 'shorts', 'escola_sabatina', 'louvores', 'testemunhos'];
-    const recycled = (cachedCatalog?.items ?? [])
-      .filter((item) => {
-        if (!fallbackCats.includes(item.category)) return false;
-        if (isUpcomingOrPremiereEntry(item.title, item.description, item.publishedAt)) return false;
-        if (!isCurrentDayEligibleItem(item)) return false;
-        return isWithinCategoryDuration(
+    const unseenReserve: ChristianShort[] = [];
+    for (const item of cachedCatalog?.items ?? []) {
+      if (!fallbackCats.includes(item.category)) continue;
+      if (isSeenInSession(item)) continue;
+      if (isUpcomingOrPremiereEntry(item.title, item.description, item.publishedAt)) continue;
+      if (!isCurrentDayEligibleItem(item)) continue;
+      if (
+        !isWithinCategoryDuration(
           item.category,
           item.durationSeconds,
           item.title,
           item.channelId,
           false
-        );
-      })
-      .sort((a, b) => (recencyRank.get(b.id) ?? 0) - (recencyRank.get(a.id) ?? 0))
-      .slice(0, 14);
-    if (recycled.length > 0) {
-      safeFresh = await filterOutUpcomingUnverifiedItems(recycled, { maxChecks: 20 });
+        )
+      ) {
+        continue;
+      }
+      markSeenInSession(item);
+      unseenReserve.push(item);
+      if (unseenReserve.length >= 16) break;
+    }
+
+    if (unseenReserve.length > 0) {
+      safeFresh = await filterOutUpcomingUnverifiedItems(unseenReserve, { maxChecks: 20 });
     } else if (validCat === 'escola_sabatina') {
-      const emergencySabbath = await fetchSabbathSchoolRssFeeds(2200, { maxWatchChecks: 10 }).catch(
+      const emergencySabbath = await fetchSabbathSchoolRssFeeds(2200, { maxWatchChecks: 8 }).catch(
         () => [] as ChristianShort[]
       );
-      if (emergencySabbath.length > 0) {
-        if (cachedCatalog) {
-          cachedCatalog.items = mergeIntoCatalogPool(emergencySabbath, cachedCatalog.items);
-        }
-        safeFresh = emergencySabbath.slice(0, 14);
+      if (emergencySabbath.length > 0 && cachedCatalog) {
+        cachedCatalog.items = mergeIntoCatalogPool(emergencySabbath, cachedCatalog.items);
+      }
+      for (const item of emergencySabbath) {
+        if (isSeenInSession(item)) continue;
+        markSeenInSession(item);
+        safeFresh.push(item);
+        if (safeFresh.length >= 14) break;
       }
     }
   }
@@ -4708,8 +4987,8 @@ export async function getMoreChristianShorts(options: {
 
   return formatFilteredResponse(
     diverse,
-    'curated_rss',
-    false,
+    isYoutubeApiUsable(apiKey) ? 'youtube_api' : 'curated_rss',
+    apiKeyConfigured,
     fetchedAt,
     options.category,
     '',

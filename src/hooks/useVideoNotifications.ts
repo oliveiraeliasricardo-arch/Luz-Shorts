@@ -132,8 +132,8 @@ async function waitForServiceWorkerReady(
     if (!existing) {
       const swUrl = import.meta.env.DEV ? '/dev-sw.js?dev-sw' : '/sw.js';
       const swOpts: RegistrationOptions = import.meta.env.DEV
-        ? { type: 'module', scope: '/' }
-        : { scope: '/' };
+        ? { type: 'module', scope: '/', updateViaCache: 'none' }
+        : { scope: '/', updateViaCache: 'none' };
       existing = await navigator.serviceWorker.register(swUrl, swOpts).catch(() => undefined);
     }
     if (existing?.active) return existing;
@@ -289,6 +289,12 @@ export type NotificationSupportMode =
   | 'local_only'
   | 'unsupported';
 
+export type PushChannelStatus =
+  | 'native'
+  | 'web_push'
+  | 'foreground_only'
+  | 'none';
+
 function areUint8ArraysEqual(
   a?: ArrayBuffer | null,
   b?: Uint8Array<ArrayBuffer>
@@ -351,6 +357,9 @@ export function useVideoNotifications(apiBaseUrl = '') {
     }
     return false;
   });
+  const [pushChannelStatus, setPushChannelStatus] = useState<PushChannelStatus>(() =>
+    nativeBridge && nativeBridge.isEnabled?.() ? 'native' : 'none'
+  );
   const [isBusy, setIsBusy] = useState(false);
   const [categories, setCategories] = useState<ContentCategory[]>(
     initialPrefs.categories
@@ -476,6 +485,7 @@ export function useVideoNotifications(apiBaseUrl = '') {
         setPermission(perm);
         const enabled = Boolean(nativeBridge.isEnabled?.()) && perm === 'granted';
         setIsSubscribed(enabled);
+        setPushChannelStatus(enabled ? 'native' : 'none');
         if (enabled) {
           nativeBridge.updateCategories?.(
             categoriesRef.current.join(','),
@@ -491,6 +501,7 @@ export function useVideoNotifications(apiBaseUrl = '') {
           setPermission(perm);
           if (perm !== 'granted') {
             setIsSubscribed(false);
+            setPushChannelStatus('none');
           }
         }
       };
@@ -506,13 +517,19 @@ export function useVideoNotifications(apiBaseUrl = '') {
     const syncExisting = async () => {
       setPermission(Notification.permission);
       if (Notification.permission !== 'granted') {
-        if (active) setIsSubscribed(false);
+        if (active) {
+          setIsSubscribed(false);
+          setPushChannelStatus('none');
+        }
         return;
       }
 
       const stored = readStoredPrefs();
       if (supportMode === 'local_only') {
-        if (active) setIsSubscribed(stored.enabled);
+        if (active) {
+          setIsSubscribed(stored.enabled);
+          setPushChannelStatus(stored.enabled ? 'foreground_only' : 'none');
+        }
         const reg = await waitForServiceWorkerReady(3000);
         if (reg && stored.enabled) {
           await syncPrefsToServiceWorker(reg, categoriesRef.current);
@@ -525,6 +542,7 @@ export function useVideoNotifications(apiBaseUrl = '') {
       if (!reg || !active) {
         if (active && stored.enabled && hasBasicNotification) {
           setIsSubscribed(true);
+          setPushChannelStatus('foreground_only');
           void checkLocalUpdates(categoriesRef.current, false);
         }
         return;
@@ -549,7 +567,7 @@ export function useVideoNotifications(apiBaseUrl = '') {
               }
             }
           } catch {
-            // Keep local fallback active
+            // Keep foreground/local fallback active if browser push service rejects subscribe
           }
         }
 
@@ -576,37 +594,55 @@ export function useVideoNotifications(apiBaseUrl = '') {
             // Continue syncing with existing subscription
           }
 
-          if (active) setIsSubscribed(true);
-          writeStoredPrefs({
-            enabled: true,
-            categories: categoriesRef.current,
-          });
           await syncPrefsToServiceWorker(reg, categoriesRef.current);
-          await fetch(`${apiBase}/api/push/subscribe`, {
+          const saveRes = await fetch(`${apiBase}/api/push/subscribe`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               subscription: existingSub.toJSON(),
               categories: categoriesRef.current,
             }),
-          }).catch(() => {});
+          }).catch(() => null);
+          const registeredServerPush = Boolean(saveRes?.ok);
+          if (active) {
+            setIsSubscribed(true);
+            setPushChannelStatus(registeredServerPush ? 'web_push' : 'foreground_only');
+          }
+          writeStoredPrefs({
+            enabled: true,
+            categories: categoriesRef.current,
+          });
           void checkLocalUpdates(categoriesRef.current, false);
         } else {
           const isLocalActive = stored.enabled && hasBasicNotification;
-          if (active) setIsSubscribed(isLocalActive);
+          if (active) {
+            setIsSubscribed(isLocalActive);
+            setPushChannelStatus(isLocalActive ? 'foreground_only' : 'none');
+          }
           if (isLocalActive) {
             await syncPrefsToServiceWorker(reg, categoriesRef.current);
             void checkLocalUpdates(categoriesRef.current, false);
           }
         }
       } catch {
-        if (active) setIsSubscribed(stored.enabled && hasBasicNotification);
+        if (active) {
+          const fallbackActive = stored.enabled && hasBasicNotification;
+          setIsSubscribed(fallbackActive);
+          setPushChannelStatus(fallbackActive ? 'foreground_only' : 'none');
+        }
       }
     };
 
     void syncExisting();
+    const onFocusHeal = () => {
+      if (document.visibilityState === 'visible') {
+        void syncExisting();
+      }
+    };
+    document.addEventListener('visibilitychange', onFocusHeal);
     return () => {
       active = false;
+      document.removeEventListener('visibilitychange', onFocusHeal);
     };
   }, [apiBase, checkLocalUpdates, hasBasicNotification, isSupported, nativeBridge, remoteApiBase, supportMode]);
 
@@ -704,6 +740,7 @@ export function useVideoNotifications(apiBaseUrl = '') {
           writeStoredPrefs({ enabled: true, categories: targetCats });
           setCategories(targetCats);
           setIsSubscribed(true);
+          setPushChannelStatus('native');
           setStatusMessage(
             'Notificações ativadas! Você receberá alertas no celular sempre que novos vídeos entrarem, mesmo com o app fechado.'
           );
@@ -728,6 +765,7 @@ export function useVideoNotifications(apiBaseUrl = '') {
         }
 
         const reg = await waitForServiceWorkerReady(6000);
+        let pushSubscribeFailure = '';
 
         if (hasWebPush && reg) {
           try {
@@ -775,13 +813,17 @@ export function useVideoNotifications(apiBaseUrl = '') {
             writeStoredPrefs({ enabled: true, categories: targetCats });
             setCategories(targetCats);
             setIsSubscribed(true);
+            setPushChannelStatus('web_push');
             setStatusMessage(
-              'Notificações ativadas! Você será avisado sempre que novos vídeos entrarem, mesmo fora do app.'
+              'Notificações em segundo plano ativadas! Você receberá alertas mesmo com o app fechado.'
             );
             return true;
-          } catch {
-            // Fall through to local/PeriodicSync notification mode if browser Push service fails (e.g. Brave)
+          } catch (pushErr) {
+            pushSubscribeFailure =
+              pushErr instanceof Error ? pushErr.message : 'Serviço Push indisponível.';
           }
+        } else if (!reg && hasWebPush) {
+          pushSubscribeFailure = 'Service Worker ainda não está ativo neste contexto.';
         }
 
         if (reg) {
@@ -791,8 +833,11 @@ export function useVideoNotifications(apiBaseUrl = '') {
         writeStoredPrefs({ enabled: true, categories: targetCats });
         setCategories(targetCats);
         setIsSubscribed(true);
-        setStatusMessage(
-          'Notificações ativadas neste dispositivo! Novos vídeos serão avisados pelas verificações periódicas e ao abrir o app.'
+        setPushChannelStatus('foreground_only');
+        setErrorMessage(
+          isEmbeddedIframe
+            ? 'Modo incorporado bloqueia o Web Push com o app fechado. Abra o GraçaPlay em uma nova aba e ative novamente para receber com ele fechado.'
+            : `Este navegador não concluiu o registro Push em segundo plano (${pushSubscribeFailure || 'indisponível'}). Alertas locais ficam ativos com o app aberto ou ao reabrir; para avisos com o app fechado use Chrome/Edge fora do modo incorporado ou instale como PWA.`
         );
         return true;
       } catch (err) {
@@ -842,6 +887,7 @@ export function useVideoNotifications(apiBaseUrl = '') {
       }
       writeStoredPrefs({ enabled: false, categories: categoriesRef.current });
       setIsSubscribed(false);
+      setPushChannelStatus('none');
       setStatusMessage('Notificações desativadas neste dispositivo.');
     } finally {
       setIsBusy(false);
@@ -1004,6 +1050,7 @@ export function useVideoNotifications(apiBaseUrl = '') {
   return {
     isSupported,
     supportMode,
+    pushChannelStatus,
     isStandalone,
     isNativeApp,
     isEmbeddedIframe,

@@ -95,6 +95,8 @@ let storeState: PushStoreState | null = null;
 let candidateFetcher: (() => Promise<ChristianShort[]>) | null = null;
 let checkIntervalHandle: ReturnType<typeof setInterval> | null = null;
 let checkInFlight: Promise<{ checked: number; notified: number }> | null = null;
+let lastCheckAtIso: string | null = null;
+let lastCheckSummary: { checked: number; notified: number } = { checked: 0, notified: 0 };
 
 function hashEndpoint(endpoint: string): string {
   return crypto.createHash('sha256').update(endpoint).digest('hex').slice(0, 24);
@@ -157,9 +159,7 @@ function ensureStoreLoaded(): PushStoreState {
     vapidPrivateKey = generated.privateKey;
   }
 
-  const subject =
-    process.env.VAPID_SUBJECT?.trim() ||
-    (process.env.APP_URL?.startsWith('http') ? process.env.APP_URL : 'mailto:notificacoes@gracaplay.app');
+  const subject = process.env.VAPID_SUBJECT?.trim() || 'mailto:notificacoes@gracaplay.app';
 
   webpush.setVapidDetails(subject, vapidPublicKey, vapidPrivateKey);
 
@@ -194,6 +194,17 @@ export function getVapidPublicKey(): string {
 
 export function getActiveSubscriberCount(): number {
   return ensureStoreLoaded().subscriptions.length;
+}
+
+export function getPushDiagnostics() {
+  const state = ensureStoreLoaded();
+  return {
+    subscribers: state.subscriptions.length,
+    knownVideos: state.knownVideoIds.length,
+    checkIntervalSeconds: Math.round(CHECK_INTERVAL_MS / 1000),
+    lastCheckAt: lastCheckAtIso,
+    lastCheckSummary,
+  };
 }
 
 export function upsertPushSubscription(
@@ -492,7 +503,9 @@ export async function checkAndNotifyNewVideos(): Promise<{
     }
 
     persistStore();
-    return { checked: playable.length, notified: notifiedCount };
+    lastCheckAtIso = new Date().toISOString();
+    lastCheckSummary = { checked: playable.length, notified: notifiedCount };
+    return lastCheckSummary;
   })().finally(() => {
     checkInFlight = null;
   });

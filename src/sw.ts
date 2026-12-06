@@ -379,3 +379,60 @@ sw.addEventListener('periodicsync', (rawEvent) => {
 
   event.waitUntil(checkLatestInBg());
 });
+
+interface SwPushSubscriptionChangeEvent extends Event {
+  oldSubscription?: PushSubscription | null;
+  newSubscription?: PushSubscription | null;
+  waitUntil: (promise: Promise<unknown>) => void;
+}
+
+sw.addEventListener('pushsubscriptionchange', (rawEvent) => {
+  const event = rawEvent as SwPushSubscriptionChangeEvent;
+  const renew = async () => {
+    try {
+      const regWithPush = sw.registration as SwRegistration & {
+        pushManager?: PushManager;
+      };
+      if (!regWithPush.pushManager) return;
+
+      let sub = event.newSubscription ?? null;
+      if (!sub) {
+        let appKey = event.oldSubscription?.options?.applicationServerKey ?? null;
+        if (!appKey) {
+          const keyRes = await fetch('/api/push/public-key', { cache: 'no-store' });
+          if (keyRes.ok) {
+            const keyJson = (await keyRes.json()) as { publicKey?: string };
+            if (keyJson.publicKey) {
+              const padding = '='.repeat((4 - (keyJson.publicKey.length % 4)) % 4);
+              const base64 = (keyJson.publicKey + padding).replace(/-/g, '+').replace(/_/g, '/');
+              const raw = atob(base64);
+              const arr = new Uint8Array(raw.length);
+              for (let i = 0; i < raw.length; i += 1) arr[i] = raw.charCodeAt(i);
+              appKey = arr.buffer;
+            }
+          }
+        }
+        if (appKey) {
+          sub = await regWithPush.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: appKey,
+          });
+        }
+      }
+
+      if (!sub) return;
+      const state = await readSwNotifState();
+      await fetch('/api/push/subscribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          subscription: sub.toJSON(),
+          categories: state.categories,
+        }),
+      });
+    } catch {
+      // Ignore silent push renewal failures
+    }
+  };
+  event.waitUntil(renew());
+});

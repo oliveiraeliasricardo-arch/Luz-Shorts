@@ -123,6 +123,24 @@ if (fs.existsSync(manifestPath)) {
       '    <uses-permission android:name="android.permission.WAKE_LOCK" />\n    <application'
     );
   }
+  if (!/android\.permission\.ACCESS_NETWORK_STATE/i.test(manifest)) {
+    manifest = manifest.replace(
+      /<application\b/i,
+      '    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />\n    <application'
+    );
+  }
+  if (!/android\.permission\.SCHEDULE_EXACT_ALARM/i.test(manifest)) {
+    manifest = manifest.replace(
+      /<application\b/i,
+      '    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />\n    <application'
+    );
+  }
+  if (!/android\.permission\.USE_EXACT_ALARM/i.test(manifest)) {
+    manifest = manifest.replace(
+      /<application\b/i,
+      '    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />\n    <application'
+    );
+  }
   if (!/VideoCheckReceiver/i.test(manifest)) {
     manifest = manifest.replace(
       /<\/application>/i,
@@ -283,11 +301,12 @@ public class VideoCheckReceiver extends BroadcastReceiver {
   private static final String ACTION_CHECK = "${packageName}.ACTION_CHECK_NEW_VIDEOS";
   private static final int ALARM_REQUEST_CODE = 7701;
   private static final int JOB_ID = 7702;
+  private static final int ONE_SHOT_JOB_ID = 7703;
   public static final long CHECK_INTERVAL_MS = 5L * 60L * 1000L;
   private static final long MAX_VIDEO_AGE_MS = 72L * 60L * 60L * 1000L;
   public static final String KEY_LAST_CHECK_AT = "lastCheckAtMs";
   public static final ExecutorService EXECUTOR = Executors.newFixedThreadPool(4);
-  private static final ExecutorService FEED_POOL = Executors.newFixedThreadPool(6);
+  private static final ExecutorService FEED_POOL = Executors.newFixedThreadPool(10);
 
   private static final class VideoCandidate {
     final String id;
@@ -389,14 +408,46 @@ public class VideoCheckReceiver extends BroadcastReceiver {
     EXECUTOR.execute(() -> checkAndNotify(appCtx, forceTest));
   }
 
+  private static boolean dispatchBackgroundJob(Context appCtx, boolean expedited) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
+      return false;
+    }
+    try {
+      JobScheduler js = (JobScheduler) appCtx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
+      if (js == null) return false;
+      JobInfo.Builder builder = new JobInfo.Builder(
+        ONE_SHOT_JOB_ID,
+        new ComponentName(appCtx, VideoCheckJobService.class)
+      )
+        .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+        .setMinimumLatency(0L);
+      if (expedited && Build.VERSION.SDK_INT >= 31) {
+        try {
+          builder.setExpedited(true);
+        } catch (Throwable ignored) {
+          builder.setOverrideDeadline(15_000L);
+        }
+      } else {
+        builder.setOverrideDeadline(15_000L);
+      }
+      int status = js.schedule(builder.build());
+      return status == JobScheduler.RESULT_SUCCESS;
+    } catch (Throwable ignored) {
+      return false;
+    }
+  }
+
   @Override
   public void onReceive(Context context, Intent intent) {
-    final PendingResult pendingResult = goAsync();
     final Context appCtx = context.getApplicationContext();
     SharedPreferences prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
     if (prefs.getBoolean("enabled", false)) {
       schedulePeriodic(appCtx);
+      if (dispatchBackgroundJob(appCtx, true)) {
+        return;
+      }
     }
+    final PendingResult pendingResult = goAsync();
     EXECUTOR.execute(() -> {
       try {
         checkAndNotify(appCtx, false);
@@ -496,8 +547,8 @@ public class VideoCheckReceiver extends BroadcastReceiver {
         knownList.add(0, c.id);
       }
     }
-    if (knownList.size() > 250) {
-      knownList = new ArrayList<>(knownList.subList(0, 250));
+    if (knownList.size() > 600) {
+      knownList = new ArrayList<>(knownList.subList(0, 600));
     }
     StringBuilder sb = new StringBuilder();
     for (int i = 0; i < knownList.size(); i++) {
@@ -900,7 +951,7 @@ public class VideoCheckReceiver extends BroadcastReceiver {
         if (xml == null || xml.isEmpty()) return null;
         Matcher mEntry = entryPat.matcher(xml);
         int count = 0;
-        while (mEntry.find() && count < 3) {
+        while (mEntry.find() && count < 4) {
           String block = mEntry.group(1);
           Matcher mId = idPat.matcher(block);
           Matcher mTitle = titlePat.matcher(block);
@@ -957,7 +1008,7 @@ public class VideoCheckReceiver extends BroadcastReceiver {
     }
 
     try {
-      List<Future<Void>> futures = FEED_POOL.invokeAll(tasks, 8000, TimeUnit.MILLISECONDS);
+      List<Future<Void>> futures = FEED_POOL.invokeAll(tasks, 12000, TimeUnit.MILLISECONDS);
       for (Future<Void> f : futures) {
         if (!f.isDone()) f.cancel(true);
       }

@@ -53,15 +53,15 @@ export const ADVENTIST_CHANNELS: CuratedChannelSpec[] = [
     id: 'UCSIjHSkAS_IpF7R-HIsn88Q',
     title: 'Pr Dudu Batista',
     doctrineScope: 'adventista',
-    defaultCategory: 'escola_sabatina',
-    allowInCategories: ['escola_sabatina', 'pregacoes'],
+    defaultCategory: 'pregacoes',
+    allowInCategories: ['pregacoes', 'escola_sabatina'],
   },
   {
     id: 'UC0EqK_oNy4Gb7QThhcWlIgA',
     title: 'Pr. Diego Trindade',
     doctrineScope: 'adventista',
-    defaultCategory: 'escola_sabatina',
-    allowInCategories: ['escola_sabatina', 'pregacoes'],
+    defaultCategory: 'pregacoes',
+    allowInCategories: ['pregacoes', 'escola_sabatina'],
   },
   {
     id: 'UCw6ZgfMHtcLn_O-YwRw27eA',
@@ -74,22 +74,22 @@ export const ADVENTIST_CHANNELS: CuratedChannelSpec[] = [
     id: 'UCd_fEdecs3BaUMvsK6FZMww',
     title: 'Lúcio Bérgamo',
     doctrineScope: 'adventista',
-    defaultCategory: 'escola_sabatina',
-    allowInCategories: ['escola_sabatina', 'pregacoes'],
+    defaultCategory: 'pregacoes',
+    allowInCategories: ['pregacoes', 'escola_sabatina'],
   },
   {
     id: 'UCLa0xeWUGdFlw4s2mZLwv0w',
     title: 'Pr Paulo Dresch',
     doctrineScope: 'adventista',
-    defaultCategory: 'escola_sabatina',
-    allowInCategories: ['escola_sabatina', 'pregacoes'],
+    defaultCategory: 'pregacoes',
+    allowInCategories: ['pregacoes', 'escola_sabatina'],
   },
   {
     id: 'UCZ5izlUsz7UpZnQOcxN4_dQ',
     title: 'Pr Samuel Ramos',
     doctrineScope: 'adventista',
-    defaultCategory: 'escola_sabatina',
-    allowInCategories: ['escola_sabatina', 'pregacoes'],
+    defaultCategory: 'pregacoes',
+    allowInCategories: ['pregacoes', 'escola_sabatina'],
   },
   {
     id: 'UCAUglmSESHH79_4vPjL_I-Q',
@@ -109,8 +109,15 @@ export const ADVENTIST_CHANNELS: CuratedChannelSpec[] = [
     id: 'UCHVEriBiR8qQxrk-p47LweQ',
     title: 'Neumoel Stina (Pastor Stina)',
     doctrineScope: 'adventista',
-    defaultCategory: 'escola_sabatina',
-    allowInCategories: ['escola_sabatina', 'pregacoes'],
+    defaultCategory: 'pregacoes',
+    allowInCategories: ['pregacoes', 'escola_sabatina'],
+  },
+  {
+    id: 'UCHtEWyMDduwhd7XX4jptzkg',
+    title: 'Leandro Quadros',
+    doctrineScope: 'adventista',
+    defaultCategory: 'pregacoes',
+    allowInCategories: ['pregacoes', 'shorts', 'escola_sabatina'],
   },
   {
     id: 'UCyMzbdHJXABTxcHV7CHmKkQ',
@@ -1274,10 +1281,170 @@ export function isCurrentSabbathSchoolLessonForToday(
   }
 
   if (weekdaysInTitle.has(today.weekdayIdx)) {
-    return ageDays !== null && ageDays >= -1.5 && ageDays <= 3.5;
+    return ageDays !== null && ageDays >= -1.5 && ageDays <= 4.5;
   }
 
   return false;
+}
+
+function resolveParsedTitleDateUtcMs(
+  d: ParsedTitleDate,
+  todayYear: number,
+  todayMonth: number
+): number | null {
+  let year = d.year;
+  if (year === undefined) {
+    year = todayYear;
+    if (todayMonth === 1 && d.month === 12) year = todayYear - 1;
+    else if (todayMonth === 12 && d.month === 1) year = todayYear + 1;
+  }
+  const probe = new Date(Date.UTC(year, d.month - 1, d.day));
+  if (
+    probe.getUTCFullYear() !== year ||
+    probe.getUTCMonth() !== d.month - 1 ||
+    probe.getUTCDate() !== d.day
+  ) {
+    return null;
+  }
+  return probe.getTime();
+}
+
+export function extractSabbathLessonNumber(title: string): number | null {
+  const folded = normalizeSearchFold(title || '');
+  const match =
+    folded.match(/\b(?:licao|semana)\s*(?:n[°º.]?\s*)?0*(\d{1,2})\b/) ??
+    folded.match(/^\s*0*(\d{1,2})\.\s*(?:sabado|domingo|segunda|terca|quarta|quinta|sexta)\b/);
+  if (!match) return null;
+  const num = Number(match[1]);
+  return Number.isFinite(num) && num >= 1 && num <= 14 ? num : null;
+}
+
+export function resolveActiveSabbathLessonNumber(
+  items: Array<{
+    category?: ContentCategory;
+    title: string;
+    description?: string;
+    channelId?: string;
+    channelTitle?: string;
+    publishedAt?: string;
+  }>,
+  referenceDate?: Date
+): number | null {
+  const todayLessonNums = new Map<number, number>();
+  for (const item of items) {
+    if (
+      item.category === 'escola_sabatina' &&
+      isCurrentSabbathSchoolLessonForToday(
+        {
+          title: item.title,
+          description: item.description,
+          channelId: item.channelId,
+          channelTitle: item.channelTitle,
+          publishedAt: item.publishedAt,
+        },
+        referenceDate
+      )
+    ) {
+      const ln = extractSabbathLessonNumber(item.title);
+      if (ln !== null) {
+        todayLessonNums.set(ln, (todayLessonNums.get(ln) ?? 0) + 1);
+      }
+    }
+  }
+  let activeNum: number | null = null;
+  let bestVotes = 0;
+  for (const [ln, votes] of todayLessonNums.entries()) {
+    if (votes > bestVotes) {
+      bestVotes = votes;
+      activeNum = ln;
+    }
+  }
+  return activeNum;
+}
+
+export function isCurrentWeekSabbathSchoolLesson(
+  params: {
+    title: string;
+    description?: string;
+    channelId?: string;
+    channelTitle?: string;
+    publishedAt?: string;
+  },
+  referenceDate?: Date
+): boolean {
+  const ref = referenceDate ?? new Date();
+  const today = getSaoPauloDateInfo(ref);
+  const foldedTitle = normalizeSearchFold(params.title || '');
+  if (!foldedTitle) return false;
+
+  const foldedDesc = normalizeSearchFold((params.description || '').slice(0, 320));
+  if (/\b(concurso\s+da\s+licao|quiz\s+da\s+licao)\b/.test(foldedTitle)) {
+    return false;
+  }
+  const hasSabbathLessonSignal =
+    /\b(escola\s+sabatina|licoes\s+da\s+biblia|licao(\s+(?:jovem|junior|adolescentes|adultos|\d+))?|comtexto|resumao|esc\.\s*sab\.|e\.s\.)\b/.test(
+      foldedTitle
+    ) ||
+    /\b(escola\s+sabatina|licoes\s+da\s+biblia|estudo\s+da\s+licao)\b/.test(foldedDesc);
+  if (!hasSabbathLessonSignal) {
+    return false;
+  }
+
+  const pubMs = params.publishedAt ? Date.parse(params.publishedAt) : NaN;
+  const nowMs = ref.getTime();
+  const ageDays = Number.isFinite(pubMs) ? (nowMs - pubMs) / (24 * 3600 * 1000) : null;
+  if (ageDays !== null && ageDays < -1.5) {
+    return false;
+  }
+
+  const daysSinceSaturday = (today.weekdayIdx + 1) % 7;
+  const todayUtcMs = Date.UTC(today.year, today.month - 1, today.day);
+  const weekStartUtcMs = todayUtcMs - daysSinceSaturday * 86_400_000;
+  const weekEndUtcMs = weekStartUtcMs + 6 * 86_400_000;
+
+  const datesInTitle = extractDatesFromTitle(foldedTitle);
+  if (datesInTitle.length > 0) {
+    const resolvedMsList: number[] = [];
+    for (const d of datesInTitle) {
+      const utcMs = resolveParsedTitleDateUtcMs(d, today.year, today.month);
+      if (utcMs === null) return false;
+      resolvedMsList.push(utcMs);
+    }
+    const allInCurrentLessonWeek = resolvedMsList.every(
+      (ms) => ms >= weekStartUtcMs && ms <= weekEndUtcMs
+    );
+    if (!allInCurrentLessonWeek) {
+      return false;
+    }
+    const hasExplicitCurrentYear = datesInTitle.some((d) => d.year === today.year);
+    if (hasExplicitCurrentYear) {
+      return ageDays === null || ageDays <= 45;
+    }
+    return ageDays === null || (ageDays >= -1.5 && ageDays <= 21);
+  }
+
+  // Without explicit calendar dates in title, rely strictly on publish recency within current lesson week
+  if (ageDays === null || ageDays < -1.5) {
+    return false;
+  }
+
+  const weekdaysInTitle = extractSabbathWeekdaysFromTitle(foldedTitle);
+  const isWeeklyOverviewTitle =
+    WEEKLY_RANGE_DATE_PATTERNS.some((re) => re.test(foldedTitle)) ||
+    weekdaysInTitle.size !== 1;
+
+  if (isWeeklyOverviewTitle) {
+    // Weekly overviews/resumos are normally uploaded Thu/Fri/Sat starting the current lesson week
+    return ageDays <= daysSinceSaturday + 3.5;
+  }
+
+  const [singleWeekday] = [...weekdaysInTitle];
+  const wdWeekPos = (singleWeekday + 1) % 7;
+  if (wdWeekPos <= daysSinceSaturday) {
+    return ageDays <= daysSinceSaturday - wdWeekPos + 4.5;
+  }
+  // Future weekday in this week without a date in title: accept only very fresh pre-uploads (never last week's lesson)
+  return ageDays <= 1.25;
 }
 
 const VERIFIED_ADVENTIST_PASTOR_CHANNEL_IDS = new Set([
@@ -1291,13 +1458,13 @@ const VERIFIED_ADVENTIST_PASTOR_CHANNEL_IDS = new Set([
   'UCs5jiNO6fntcZcCn7sUO6VA', // Pastor Bullón em Português - Canal Oficial
   'UCHtEWyMDduwhd7XX4jptzkg', // Leandro Quadros
   'UCHVEriBiR8qQxrk-p47LweQ', // Neumoel Stina (Pastor Stina)
+  'UCLb09BPgh7xrswJRgYQthuw', // Lições da Bíblia (TV Novo Tempo oficial IASD)
 ]);
 
 const OFFICIAL_IASD_PASTOR_PROGRAM_CHANNEL_IDS = new Set([
   'UCAUglmSESHH79_4vPjL_I-Q', // Rádio Novo Tempo (Lições da Bíblia com Pr. Stina)
   'UCqBWNMZ4WSSOvCiC4qRhz7Q', // Safeliz Português (Escola Sabatina com Pr. Hélio Carnassale)
   'UC_OaSsAydgSIjUtjYn9qLog', // Rede Novo Tempo de Comunicação
-  'UCLb09BPgh7xrswJRgYQthuw', // Lições da Bíblia
 ]);
 
 const BLOCKED_LAY_OR_NON_PASTOR_SABBATH_CHANNEL_IDS = new Set([
@@ -1386,7 +1553,8 @@ export function isEligibleSabbathSchoolShort(
 ): boolean {
   return (
     isAdventistPastorSabbathChannel(params) &&
-    isCurrentSabbathSchoolLessonForToday(params, referenceDate)
+    (isCurrentSabbathSchoolLessonForToday(params, referenceDate) ||
+      isCurrentWeekSabbathSchoolLesson(params, referenceDate))
   );
 }
 
@@ -2637,18 +2805,19 @@ export function extractFuzzyContentKey(title: string): string {
     .replace(/\[[^\]]*\]/g, ' ');
 
   const pipeIdx = cleaned.indexOf('|');
-  if (pipeIdx >= 18) {
+  if (pipeIdx >= 12) {
     cleaned = cleaned.slice(0, pipeIdx);
   }
 
   cleaned = cleaned
     .replace(/\b(parte|part|pt)\s*\d+\b/gi, ' ')
+    .replace(/\b(ao vivo|clipe oficial|video oficial|em hd|full hd|4k|oficial|reprise)\b/gi, ' ')
     .replace(/[^a-z0-9\s]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 
   const words = cleaned.split(' ').filter(Boolean);
-  if (cleaned.length < 24 || words.length < 4) {
+  if (cleaned.length < 14 || words.length < 3) {
     return '';
   }
   return cleaned;
@@ -2708,6 +2877,28 @@ function normalizeSongKey(title: string): string {
   return `${hymnPrefix}${cleaned}`.trim();
 }
 
+export function getItemDedupeKeys(item: {
+  title: string;
+  category?: ContentCategory;
+}): string[] {
+  const keys: string[] = [];
+  const exactKey = normalizeTitleKey(item.title || '');
+  if (exactKey.length >= 6) {
+    keys.push(`t:${exactKey}`);
+  }
+  const fuzzyKey = extractFuzzyContentKey(item.title || '');
+  if (fuzzyKey && fuzzyKey !== exactKey) {
+    keys.push(`f:${fuzzyKey}`);
+  }
+  if (item.category === 'louvores') {
+    const songKey = normalizeSongKey(item.title || '');
+    if (songKey.length >= 6) {
+      keys.push(`s:${songKey}`);
+    }
+  }
+  return keys;
+}
+
 export function deduplicateShorts(
   items: ChristianShort[],
   options?: { allowSameSongVariants?: boolean }
@@ -2727,9 +2918,9 @@ export function deduplicateShorts(
     const fuzzyKey = extractFuzzyContentKey(item.title);
     const channelTitleKey = `${item.channelId}:${titleKey}`;
 
-    if (titleKey.length >= 14 && seenGlobalTitles.has(titleKey)) continue;
+    if (titleKey.length >= 6 && seenGlobalTitles.has(titleKey)) continue;
     if (fuzzyKey && seenFuzzyTitles.has(fuzzyKey)) continue;
-    if (titleKey.length >= 6 && seenChannelTitles.has(channelTitleKey)) continue;
+    if (titleKey.length >= 4 && seenChannelTitles.has(channelTitleKey)) continue;
 
     if (!allowSameSongVariants && item.category === 'louvores') {
       const songKey = normalizeSongKey(item.title);
@@ -2738,9 +2929,9 @@ export function deduplicateShorts(
     }
 
     seenIds.add(item.id);
-    if (titleKey.length >= 14) seenGlobalTitles.add(titleKey);
+    if (titleKey.length >= 6) seenGlobalTitles.add(titleKey);
     if (fuzzyKey) seenFuzzyTitles.add(fuzzyKey);
-    if (titleKey.length >= 6) seenChannelTitles.add(channelTitleKey);
+    if (titleKey.length >= 4) seenChannelTitles.add(channelTitleKey);
     unique.push(item);
   }
 
@@ -3095,6 +3286,29 @@ function buildCategoryStream(
   rng: () => number = Math.random
 ): ChristianShort[] {
   if (catItems.length === 0) return [];
+  if (cat === 'escola_sabatina') {
+    const todayTier: ChristianShort[] = [];
+    const weekTier: ChristianShort[] = [];
+    for (const item of catItems) {
+      if (
+        isCurrentSabbathSchoolLessonForToday({
+          title: item.title,
+          description: item.description,
+          channelId: item.channelId,
+          channelTitle: item.channelTitle,
+          publishedAt: item.publishedAt,
+        })
+      ) {
+        todayTier.push(item);
+      } else {
+        weekTier.push(item);
+      }
+    }
+    return [
+      ...buildRoundRobinChannelQueue(todayTier, randomize, rng),
+      ...buildRoundRobinChannelQueue(weekTier, randomize, rng),
+    ];
+  }
   if (cat !== 'louvores') {
     return buildRoundRobinChannelQueue(catItems, randomize, rng);
   }
@@ -3297,18 +3511,43 @@ export function formatFilteredResponse(
   );
   const queryTokens = sanitizedQuery.split(/\s+/).filter(Boolean);
 
-  const currentDayPool = allItems.filter(
-    (item) =>
-      !isUpcomingOrPremiereEntry(item.title, item.description, item.publishedAt) &&
-      (item.category !== 'escola_sabatina' ||
-        isEligibleSabbathSchoolShort({
-          title: item.title,
-          description: item.description,
-          channelId: item.channelId,
-          channelTitle: item.channelTitle,
-          publishedAt: item.publishedAt,
-        }))
-  );
+  const activeSabbathLessonNum = resolveActiveSabbathLessonNumber(allItems);
+
+  const currentDayPool = allItems.filter((item) => {
+    if (isUpcomingOrPremiereEntry(item.title, item.description, item.publishedAt)) {
+      return false;
+    }
+    if (item.category !== 'escola_sabatina') {
+      return true;
+    }
+    if (
+      !isEligibleSabbathSchoolShort({
+        title: item.title,
+        description: item.description,
+        channelId: item.channelId,
+        channelTitle: item.channelTitle,
+        publishedAt: item.publishedAt,
+      })
+    ) {
+      return false;
+    }
+    if (
+      activeSabbathLessonNum !== null &&
+      !isCurrentSabbathSchoolLessonForToday({
+        title: item.title,
+        description: item.description,
+        channelId: item.channelId,
+        channelTitle: item.channelTitle,
+        publishedAt: item.publishedAt,
+      })
+    ) {
+      const itemLessonNum = extractSabbathLessonNumber(item.title);
+      if (itemLessonNum !== null && itemLessonNum !== activeSabbathLessonNum) {
+        return false;
+      }
+    }
+    return true;
+  });
 
   const queryFiltered =
     queryTokens.length > 0
