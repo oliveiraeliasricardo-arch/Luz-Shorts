@@ -1,8 +1,8 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import type { ChristianShort, ContentCategory, ShortsApiResponse } from '../types/shorts';
 import {
-  buildDiverseFeed,
   buildShortRecord,
+  buildTieredDiverseFeed,
   classifyShort,
   extractCuratedItemsFromYoutubeSearchHtml,
   extractLengthSecondsFromWatchHtml,
@@ -13,6 +13,7 @@ import {
   getSaoPauloDateInfo,
   isEligibleSabbathSchoolShort,
   isIncompletePregacaoEntry,
+  isNovoHinarioAdventistaItem,
   isUpcomingOrPremiereEntry,
   isWatchHtmlUpcomingPremiere,
   normalizeContentCategory,
@@ -235,6 +236,45 @@ async function verifyNativeNullItems(
   return out;
 }
 
+function buildRecencyTieredNativeFeed(
+  items: ChristianShort[],
+  seed?: number
+): ChristianShort[] {
+  const nowMs = Date.now();
+  const cutoff72h = nowMs - 3 * 24 * 60 * 60 * 1000;
+  const cutoff14d = nowMs - 14 * 24 * 60 * 60 * 1000;
+  const cutoff45d = nowMs - 45 * 24 * 60 * 60 * 1000;
+  const ultraFresh: ChristianShort[] = [];
+  const recentWeek: ChristianShort[] = [];
+  const recentMonth: ChristianShort[] = [];
+  const archive: ChristianShort[] = [];
+  const hinarioArchive: ChristianShort[] = [];
+
+  for (const item of items) {
+    const pubMs = Date.parse(item.publishedAt);
+    if (Number.isFinite(pubMs) && pubMs >= cutoff72h) {
+      ultraFresh.push(item);
+    } else if (Number.isFinite(pubMs) && pubMs >= cutoff14d) {
+      recentWeek.push(item);
+    } else if (Number.isFinite(pubMs) && pubMs >= cutoff45d) {
+      recentMonth.push(item);
+    } else if (item.category === 'louvores' && isNovoHinarioAdventistaItem(item)) {
+      hinarioArchive.push(item);
+    } else {
+      archive.push(item);
+    }
+  }
+  if (hinarioArchive.length > 0) {
+    const official = hinarioArchive.filter((i) => i.channelId === 'UCQhkLOO40bmTMeLcbspKW8A');
+    const others = hinarioArchive.filter((i) => i.channelId !== 'UCQhkLOO40bmTMeLcbspKW8A');
+    const ordered = [...official, ...others];
+    const promoteCount = Math.min(8, ordered.length);
+    recentWeek.push(...ordered.slice(0, promoteCount));
+    archive.push(...ordered.slice(promoteCount));
+  }
+  return buildTieredDiverseFeed([ultraFresh, recentWeek, recentMonth, archive], true, seed);
+}
+
 export async function fetchFastNativeSeed(
   excludeIds: string[] = [],
   seed?: number,
@@ -261,7 +301,7 @@ export async function fetchFastNativeSeed(
     for (const k of keys) seenTitleKeys.add(k);
     unseen.push(item);
   }
-  const diverseItems = buildDiverseFeed(unseen, true, seed);
+  const diverseItems = buildRecencyTieredNativeFeed(unseen, seed);
   return formatFilteredResponse(
     diverseItems,
     'curated_rss',
@@ -287,6 +327,15 @@ function nextNativeArchivePage(randomOffset?: number): number {
     return 1;
   }
 }
+
+const NATIVE_FRESH_SP_ROTATION: Array<{
+  sp: string;
+  mode: 'week' | 'month' | 'latest';
+}> = [
+  { sp: '&sp=EgIIAw%253D%253D', mode: 'week' },
+  { sp: '&sp=CAISAhAB', mode: 'latest' },
+  { sp: '&sp=EgIIBA%253D%253D', mode: 'month' },
+];
 
 const NATIVE_SP_ROTATION: Array<{
   sp: string;
@@ -364,7 +413,8 @@ export async function fetchShortsOnNativeDevice(
       sp = chosen.sp;
       sortMode = chosen.mode;
     } else {
-      const chosen = NATIVE_SP_ROTATION[(entropy + idx) % NATIVE_SP_ROTATION.length];
+      const rotationPool = pageIndex === 0 ? NATIVE_FRESH_SP_ROTATION : NATIVE_SP_ROTATION;
+      const chosen = rotationPool[(entropy + idx) % rotationPool.length];
       sp = chosen.sp;
       sortMode = chosen.mode;
     }
@@ -411,7 +461,7 @@ export async function fetchShortsOnNativeDevice(
     unseenItems.push(item);
   }
 
-  const diverseItems = buildDiverseFeed(unseenItems, true, seed);
+  const diverseItems = buildRecencyTieredNativeFeed(unseenItems, seed);
   return formatFilteredResponse(
     diverseItems,
     'curated_rss',

@@ -33,7 +33,7 @@ import {
   resolveActiveSabbathLessonNumber,
 } from '../src/shared/curatorCore.ts';
 
-const CACHE_TTL_MS = 15 * 60 * 1000;
+const CACHE_TTL_MS = 6 * 60 * 1000;
 const SEARCH_CACHE_TTL_MS = 3 * 60 * 1000;
 const SUGGEST_CACHE_TTL_MS = 5 * 60 * 1000;
 const CURSOR_TTL_MS = 2 * 60 * 60 * 1000;
@@ -786,7 +786,7 @@ function selectBalancedFeedSlice(
     }
 
     const nowSliceMs = Date.now();
-    const recentThresholdMs = nowSliceMs - 60 * 24 * 60 * 60 * 1000;
+    const recentThresholdMs = nowSliceMs - 10 * 24 * 60 * 60 * 1000;
     const actorBuckets = [...byActor.values()].map((b) =>
       [...b].sort((a, bItem) => {
         if (cat === 'escola_sabatina') {
@@ -3247,7 +3247,7 @@ async function enrichCatalogDepth(
   }
 }
 
-const BACKGROUND_SYNC_INTERVAL_MS = 3 * 60 * 1000;
+const BACKGROUND_SYNC_INTERVAL_MS = 2 * 60 * 1000;
 let backgroundSyncHandle: ReturnType<typeof setInterval> | null = null;
 let backgroundSyncInFlight: Promise<void> | null = null;
 
@@ -3527,7 +3527,31 @@ export async function getCuratedChristianShorts(options: {
     const searchCacheKey = `${options.category || 'all'}::${foldSearchText(trimmedQuery)}`;
     const cachedSearch = searchResponseCache.get(searchCacheKey);
     if (cachedSearch && cachedSearch.expiresAt > nowMs) {
-      return cachedSearch.payload;
+      if (clientExcludeSet.size === 0 && clientExcludeTitleSet.size === 0) {
+        return cachedSearch.payload;
+      }
+      const filteredCachedItems = cachedSearch.payload.items.filter(
+        (item) => !isExcludedByClient(item) && isCurrentDayEligibleItem(item)
+      );
+      if (filteredCachedItems.length >= 4 || !cachedSearch.payload.hasMore) {
+        const filteredCounts: Record<ContentCategory, number> = {
+          pregacoes: 0,
+          shorts: 0,
+          escola_sabatina: 0,
+          louvores: 0,
+          testemunhos: 0,
+          feliz7play: 0,
+        };
+        for (const item of filteredCachedItems) {
+          filteredCounts[item.category] += 1;
+        }
+        return {
+          ...cachedSearch.payload,
+          items: filteredCachedItems,
+          totalBeforeCategoryFilter: filteredCachedItems.length,
+          categoryCounts: filteredCounts,
+        };
+      }
     }
   }
 
@@ -3629,7 +3653,7 @@ export async function getCuratedChristianShorts(options: {
 
     const shouldCheckFreshRssNow =
       hasWarmCatalog &&
-      (Boolean(options.forceRefresh) || nowMs - lastFreshRssSyncAtMs > 60_000);
+      (Boolean(options.forceRefresh) || nowMs - lastFreshRssSyncAtMs > 35_000);
 
     const runReopenReplenish = async (): Promise<ChristianShort[]> => {
       const reopenAdditions: ChristianShort[] = [];
@@ -3923,7 +3947,8 @@ export async function getCuratedChristianShorts(options: {
     fastOpenFromWarm = hasImmediateFeed && !options.forceRefresh;
     const shouldAwaitReplenish =
       Boolean(options.forceRefresh) ||
-      !hasImmediateFeed;
+      !hasImmediateFeed ||
+      shouldCheckFreshRssNow;
 
     if (shouldAwaitReplenish) {
       const warmPlentyUnseen =
@@ -3931,13 +3956,16 @@ export async function getCuratedChristianShorts(options: {
         (validReqCat
           ? unseenCountByCat[validReqCat] >= 12
           : totalUnseenInPool >= 40 && !lowMainCategoryStock);
-      const waitBudgetMs = warmPlentyUnseen
-        ? 450
-        : hasWarmCatalog
-        ? 750
-        : validReqCat && unseenCountByCat[validReqCat] < 6
-        ? 1250
-        : 1050;
+      const waitBudgetMs =
+        hasImmediateFeed && shouldCheckFreshRssNow && !options.forceRefresh
+          ? 650
+          : warmPlentyUnseen
+          ? 450
+          : hasWarmCatalog
+          ? 750
+          : validReqCat && unseenCountByCat[validReqCat] < 6
+          ? 1250
+          : 1050;
       lastReopenReplenishAtMs = Date.now();
       const replenishPromise = runReopenReplenish();
       reopenAdditions = await raceWithTimeout(
@@ -3949,7 +3977,6 @@ export async function getCuratedChristianShorts(options: {
         poolItems = cachedCatalog.items;
       }
     } else if (
-      shouldCheckFreshRssNow ||
       totalUnseenInPool < 80 ||
       lowMainCategoryStock ||
       lowPreacherDiversity ||
@@ -3959,7 +3986,10 @@ export async function getCuratedChristianShorts(options: {
       void runReopenReplenish();
     }
 
-    const recentCutoffMs = Date.now() - 45 * 24 * 60 * 60 * 1000;
+    const nowTierMs = Date.now();
+    const ultraFreshCutoffMs = nowTierMs - 3 * 24 * 60 * 60 * 1000;
+    const recentWeekCutoffMs = nowTierMs - 14 * 24 * 60 * 60 * 1000;
+    const recentMonthCutoffMs = nowTierMs - 45 * 24 * 60 * 60 * 1000;
     const combinedUnseenMap = new Map<string, ChristianShort>();
     for (const item of reopenAdditions) {
       if (!isExcludedByClient(item)) combinedUnseenMap.set(item.id, item);
@@ -3969,13 +3999,19 @@ export async function getCuratedChristianShorts(options: {
         combinedUnseenMap.set(item.id, item);
       }
     }
-    const recentUnseen: ChristianShort[] = [];
+    const ultraFreshUnseen: ChristianShort[] = [];
+    const recentWeekUnseen: ChristianShort[] = [];
+    const recentMonthUnseen: ChristianShort[] = [];
     const archiveUnseen: ChristianShort[] = [];
     const hinarioArchiveCandidates: ChristianShort[] = [];
     for (const item of combinedUnseenMap.values()) {
       const pubMs = Date.parse(item.publishedAt);
-      if (Number.isFinite(pubMs) && pubMs >= recentCutoffMs) {
-        recentUnseen.push(item);
+      if (Number.isFinite(pubMs) && pubMs >= ultraFreshCutoffMs) {
+        ultraFreshUnseen.push(item);
+      } else if (Number.isFinite(pubMs) && pubMs >= recentWeekCutoffMs) {
+        recentWeekUnseen.push(item);
+      } else if (Number.isFinite(pubMs) && pubMs >= recentMonthCutoffMs) {
+        recentMonthUnseen.push(item);
       } else if (item.category === 'louvores' && isNovoHinarioAdventistaItem(item)) {
         hinarioArchiveCandidates.push(item);
       } else {
@@ -3995,11 +4031,15 @@ export async function getCuratedChristianShorts(options: {
         officialHinario.push(...officialHinario.splice(0, shiftOfficial));
       }
       const orderedHinarioArchive = [...officialHinario, ...otherHinario];
-      const promoteCount = Math.min(16, orderedHinarioArchive.length);
-      recentUnseen.push(...orderedHinarioArchive.slice(0, promoteCount));
+      const promoteCount = Math.min(10, orderedHinarioArchive.length);
+      recentWeekUnseen.push(...orderedHinarioArchive.slice(0, promoteCount));
       archiveUnseen.push(...orderedHinarioArchive.slice(promoteCount));
     }
-    poolItems = buildTieredDiverseFeed([recentUnseen, archiveUnseen], true, effectiveSeed);
+    poolItems = buildTieredDiverseFeed(
+      [ultraFreshUnseen, recentWeekUnseen, recentMonthUnseen, archiveUnseen],
+      true,
+      effectiveSeed
+    );
   }
 
   // Always vary the opening order across categories and channels on every entry,
@@ -4008,7 +4048,7 @@ export async function getCuratedChristianShorts(options: {
     (item) =>
       !isUpcomingOrPremiereEntry(item.title, item.description, item.publishedAt) &&
       isCurrentDayEligibleItem(item) &&
-      (trimmedQuery.length >= 2 || !isExcludedByClient(item))
+      !isExcludedByClient(item)
   );
   const baseItems =
     !trimmedQuery && (clientExcludeSet.size > 0 || clientExcludeTitleSet.size > 0 || options.forceRefresh)
@@ -4095,7 +4135,9 @@ export async function getCuratedChristianShorts(options: {
     const orderedSearch = deduplicateShorts(
       rankSearchResults(
         await filterOutUpcomingUnverifiedItems(
-          [...mergedSearch.values()].filter(isCurrentDayEligibleItem),
+          [...mergedSearch.values()].filter(
+            (item) => isCurrentDayEligibleItem(item) && !isExcludedByClient(item)
+          ),
           { maxChecks: 30 }
         ),
         trimmedQuery,
@@ -4372,10 +4414,10 @@ export async function getMoreChristianShorts(options: {
     state.searchToken = page.nextPageToken;
 
     const fresh = page.items.filter((item) => {
-      if (state!.seenIds.has(item.id)) return false;
+      if (isSeenInSession(item)) return false;
       if (validCat && item.category !== validCat) return false;
       if (!isCurrentDayEligibleItem(item)) return false;
-      state!.seenIds.add(item.id);
+      markSeenInSession(item);
       return true;
     });
 

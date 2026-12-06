@@ -37,7 +37,7 @@ function parseExcludeIds(raw: unknown): string[] {
   return list
     .map((s) => s.trim())
     .filter((s) => /^[a-zA-Z0-9_-]{11}$/.test(s))
-    .slice(0, 15000);
+    .slice(0, 20000);
 }
 
 function parseExcludeTitles(raw: unknown): string[] {
@@ -49,12 +49,12 @@ function parseExcludeTitles(raw: unknown): string[] {
   return list
     .map((s) => s.trim().slice(0, 140))
     .filter((s) => s.length >= 4)
-    .slice(0, 12000);
+    .slice(0, 15000);
 }
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '512kb' }));
+  app.use(express.json({ limit: '2mb' }));
 
   const extraAllowedOrigins = new Set(
     (process.env.ALLOWED_ORIGINS || '')
@@ -79,6 +79,12 @@ async function startServer() {
     }
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+
+    if (req.path.startsWith('/api')) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+    }
 
     if (req.method === 'OPTIONS') {
       res.status(204).end();

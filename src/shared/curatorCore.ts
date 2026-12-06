@@ -3095,10 +3095,10 @@ function getFreshnessBand(publishedAt: string, nowMs: number): 0 | 1 | 2 | 3 | 4
   const pubMs = Date.parse(publishedAt);
   if (!Number.isFinite(pubMs)) return 3;
   const ageDays = (nowMs - pubMs) / (24 * 60 * 60 * 1000);
-  if (ageDays <= 14) return 0; // Ultra-recent (last 2 weeks)
-  if (ageDays <= 45) return 1; // Fresh (last ~1.5 months)
-  if (ageDays <= 180) return 2; // Current (last 6 months)
-  if (ageDays <= 540) return 3; // Recent archive (last ~18 months)
+  if (ageDays <= 3) return 0; // Breaking / ultra-fresh (last 72 hours)
+  if (ageDays <= 14) return 1; // Very recent (last 2 weeks)
+  if (ageDays <= 45) return 2; // Fresh (last ~1.5 months)
+  if (ageDays <= 180) return 3; // Current (last 6 months)
   return 4; // Older archive / classics
 }
 
