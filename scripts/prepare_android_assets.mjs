@@ -1581,3 +1581,42 @@ public class MainActivity extends BridgeActivity {
   fs.writeFileSync(mainActivityPath, mainActivityCode, 'utf8');
   console.log('MainActivity.java and Android background notification receivers updated.');
 }
+
+// 4. Configure Google's official Maven Central mirrors to avoid Maven Central 429 rate limits in CI
+const androidRootDir = path.join(rootDir, 'android');
+
+const gradleFilesToPatch = [
+  path.join(androidRootDir, 'build.gradle'),
+  path.join(androidRootDir, 'capacitor-cordova-android-plugins', 'build.gradle'),
+];
+
+for (const gradleFile of gradleFilesToPatch) {
+  if (!fs.existsSync(gradleFile)) continue;
+  let content = fs.readFileSync(gradleFile, 'utf8');
+  if (!content.includes('maven-central.storage-download.googleapis.com')) {
+    content = content.replace(/([ \t]*)mavenCentral\(\)/g, (match, indent) => {
+      return `${indent}maven { url = 'https://maven-central.storage-download.googleapis.com/maven2/' }\n${indent}maven { url = 'https://maven-central-eu.storage-download.googleapis.com/maven2/' }\n${match}`;
+    });
+    fs.writeFileSync(gradleFile, content, 'utf8');
+  }
+}
+
+const initScriptPath = path.join(androidRootDir, 'gradle-mirror.init.gradle');
+const initScriptCode = `gradle.beforeProject { proj ->
+    proj.buildscript {
+        repositories {
+            google()
+            maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
+            maven { url = uri("https://maven-central-eu.storage-download.googleapis.com/maven2/") }
+        }
+    }
+    proj.repositories {
+        google()
+        maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
+        maven { url = uri("https://maven-central-eu.storage-download.googleapis.com/maven2/") }
+    }
+}
+`;
+fs.writeFileSync(initScriptPath, initScriptCode, 'utf8');
+console.log('Android Gradle Maven mirrors configured.');
+

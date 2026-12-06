@@ -70,14 +70,39 @@ jobs:
           if [ ! -d android ]; then
             npx cap add android
           fi
-          node scripts/prepare_android_assets.mjs
           npx cap sync android
+          node scripts/prepare_android_assets.mjs
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('package-lock.json', 'scripts/prepare_android_assets.mjs') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
 
       - name: Build GracaPlay.apk
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          INIT_ARGS=""
+          if [ -f gradle-mirror.init.gradle ]; then
+            INIT_ARGS="--init-script gradle-mirror.init.gradle"
+          fi
+          attempt=1
+          max_attempts=3
+          until ./gradlew assembleDebug --no-daemon --max-workers=2 $INIT_ARGS; do
+            if [ "$attempt" -ge "$max_attempts" ]; then
+              echo "Gradle build failed after $attempt attempts."
+              exit 1
+            fi
+            wait_secs=$((attempt * 15))
+            echo "Gradle build failed (attempt $attempt/$max_attempts), retrying in ${wait_secs}s..."
+            sleep "$wait_secs"
+            attempt=$((attempt + 1))
+          done
           cd ..
           cp android/app/build/outputs/apk/debug/app-debug.apk GracaPlay.apk
 
