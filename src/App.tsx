@@ -2338,6 +2338,7 @@ export function App() {
       activeCategory === 'escola_sabatina' &&
       hasMoreByCategory.escola_sabatina === false &&
       visibleShorts.length > 0;
+    const unseenCount = unseenStockSummary.unseenCount;
     const needsCategoryWarmup =
       !trimmedSubmittedSearch &&
       activeCategory !== 'all' &&
@@ -2347,14 +2348,14 @@ export function App() {
       activeCategory === 'all' &&
       unseenStockSummary.minMainUnseen < 8 &&
       allBalanceRetryCountRef.current < 3;
-    const lowStockInCategory =
+    const criticalLowStock =
       !trimmedSubmittedSearch &&
       !isDailySabbathSettled &&
-      (unseenStockSummary.unseenCount < 25 || needsAllDiversification);
+      (unseenCount < 10 || needsAllDiversification);
+
     if (
       visibleShorts.length === 0 ||
-      needsCategoryWarmup ||
-      lowStockInCategory ||
+      criticalLowStock ||
       (!isDailySabbathSettled && activeIndex >= visibleShorts.length - 6)
     ) {
       if (needsCategoryWarmup) {
@@ -2364,6 +2365,19 @@ export function App() {
         allBalanceRetryCountRef.current += 1;
       }
       loadMoreShorts();
+      return;
+    }
+
+    // When switching to a category that already has plenty of fresh unseen videos,
+    // wait until the new video starts cleanly before running background batch warmup.
+    if (needsCategoryWarmup || (!trimmedSubmittedSearch && !isDailySabbathSettled && unseenCount < 25)) {
+      const warmupTimer = window.setTimeout(() => {
+        if (needsCategoryWarmup) {
+          fetchedCategoryBatchRef.current.add(activeCategory);
+        }
+        loadMoreShorts();
+      }, 1500);
+      return () => window.clearTimeout(warmupTimer);
     }
   }, [
     activeIndex,
@@ -2458,13 +2472,36 @@ export function App() {
 
   const handleSelectCategory = useCallback(
     (cat: ShortCategory) => {
+      if (cat === activeCategory && activeIndexRef.current === 0) {
+        return;
+      }
       const currentIdx = activeIndexRef.current;
       const displayedSoFar = visibleShortsRef.current.slice(0, currentIdx + 1);
       if (displayedSoFar.length > 0 && activeCategory !== 'salvos') {
         markShortsSeenBatch(displayedSoFar);
       }
       if (!trimmedSubmittedSearch && cat !== 'salvos') {
-        reshuffleUnseenFeed(cat);
+        const seenSet = seenIdsSetRef.current;
+        const hasSeenInCatalog = allShortsRef.current.some((item) => seenSet.has(item.id));
+        if (hasSeenInCatalog) {
+          const remaining = allShortsRef.current.filter((item) => !seenSet.has(item.id));
+          const targetHasItems =
+            cat === 'all'
+              ? remaining.length > 0
+              : remaining.some((item) => item.category === cat);
+          if (!targetHasItems && compliantBackupRef.current.length > 0) {
+            reshuffleUnseenFeed(cat);
+          } else {
+            allShortsRef.current = remaining;
+            setAllShorts(remaining);
+            writeCachedFeedSnapshot(
+              remaining,
+              seenSet,
+              new Set(lastSessionTopRef.current),
+              seenTitleKeysSetRef.current
+            );
+          }
+        }
       }
       emptyRetryCountRef.current = 0;
       allBalanceRetryCountRef.current = 0;
@@ -2511,7 +2548,7 @@ export function App() {
       categoryBannerTimerRef.current = window.setTimeout(() => {
         categoryBannerTimerRef.current = null;
         setCategorySwitchBanner(null);
-      }, 950);
+      }, 850);
     },
     [categoryNavigation.prevItem, categoryNavigation.nextItem, handleSelectCategory]
   );
@@ -2527,14 +2564,46 @@ export function App() {
 
   useEffect(() => {
     const tabEl = mobileFilterTabRefs.current[activeCategory];
-    if (tabEl) {
+    if (!tabEl) return;
+    const rafId = window.requestAnimationFrame(() => {
       tabEl.scrollIntoView({
         behavior: 'smooth',
         inline: 'center',
         block: 'nearest',
       });
-    }
+    });
+    return () => window.cancelAnimationFrame(rafId);
   }, [activeCategory]);
+
+  // Pre-warm the #1 cover image of adjacent categories so switching tabs or swiping sideways reveals instantly
+  useEffect(() => {
+    if (loading || trimmedSubmittedSearch.length >= 2 || typeof Image === 'undefined') return;
+    const timer = window.setTimeout(() => {
+      const getFirstForCat = (catId: ShortCategory | undefined): ChristianShort | undefined => {
+        if (!catId) return undefined;
+        if (catId === 'all') return filteredCatalog.todosItems[0];
+        if (catId === 'salvos') return filteredCatalog.savedItems[0];
+        return filteredCatalog.byCategory[catId][0];
+      };
+      const adjacentFirsts = [
+        getFirstForCat(categoryNavigation.prevItem?.id),
+        getFirstForCat(categoryNavigation.nextItem?.id),
+      ];
+      for (const item of adjacentFirsts) {
+        if (!item?.thumbnailUrl) continue;
+        const img = new Image();
+        img.referrerPolicy = 'no-referrer';
+        img.src = item.thumbnailUrl;
+      }
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [
+    loading,
+    trimmedSubmittedSearch,
+    filteredCatalog,
+    categoryNavigation.prevItem?.id,
+    categoryNavigation.nextItem?.id,
+  ]);
 
   // Automatically re-prioritize and shuffle unseen videos when returning via browser history (pageshow)
   // or resuming the app/tab at the start of the feed after being away

@@ -732,10 +732,36 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     dragRafRef.current = window.requestAnimationFrame(syncDragVisualsToDom);
   }, [syncDragVisualsToDom]);
 
+  const pendingCategorySlideDirRef = useRef<-1 | 1 | null>(null);
+  const categorySlideClearTimerRef = useRef<number | null>(null);
+
   useLayoutEffect(() => {
     const trackEl = trackContainerRef.current;
     if (!isDraggingRef.current && trackEl) {
-      if (isBigNonAdjacentJump) {
+      const categoryEntryDir = pendingCategorySlideDirRef.current;
+      if (categoryEntryDir !== null && didActiveVideoChange) {
+        pendingCategorySlideDirRef.current = null;
+        const startOffsetPx = categoryEntryDir * 56;
+        trackEl.style.transition = 'none';
+        trackEl.style.transform = `translate3d(${startOffsetPx}px, calc(${-activeIndex * 100}% + 0px), 0)`;
+        if (categorySlideClearTimerRef.current) {
+          window.clearTimeout(categorySlideClearTimerRef.current);
+          categorySlideClearTimerRef.current = null;
+        }
+        window.requestAnimationFrame(() => {
+          if (!isDraggingRef.current && trackContainerRef.current) {
+            trackContainerRef.current.style.transition =
+              'transform 140ms cubic-bezier(0.22, 1, 0.36, 1)';
+            trackContainerRef.current.style.transform = `translate3d(0px, calc(${-activeIndex * 100}% + 0px), 0)`;
+            categorySlideClearTimerRef.current = window.setTimeout(() => {
+              categorySlideClearTimerRef.current = null;
+              if (!isDraggingRef.current && trackContainerRef.current) {
+                trackContainerRef.current.style.transition = '';
+              }
+            }, 150);
+          }
+        });
+      } else if (isBigNonAdjacentJump) {
         trackEl.style.transition = 'none';
         trackEl.style.transform = `translate3d(0px, calc(${-activeIndex * 100}% + 0px), 0)`;
         window.requestAnimationFrame(() => {
@@ -748,7 +774,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         trackEl.style.transform = `translate3d(0px, calc(${-activeIndex * 100}% + 0px), 0)`;
       }
     }
-  }, [activeIndex, isBigNonAdjacentJump, isSliding, items.length]);
+  }, [activeIndex, didActiveVideoChange, isBigNonAdjacentJump, isSliding, items.length]);
 
   useLayoutEffect(() => {
     if (!isDraggingRef.current && pullIndicatorRef.current) {
@@ -762,6 +788,10 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       if (slideTimerRef.current) {
         window.clearTimeout(slideTimerRef.current);
         slideTimerRef.current = null;
+      }
+      if (categorySlideClearTimerRef.current) {
+        window.clearTimeout(categorySlideClearTimerRef.current);
+        categorySlideClearTimerRef.current = null;
       }
       if (pendingPoolActivationRef.current) {
         window.clearTimeout(pendingPoolActivationRef.current);
@@ -802,6 +832,11 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
 
   const silenceCurrentVideoImmediately = useCallback(
     (stopPlayer = true) => {
+      if (pendingPoolActivationRef.current) {
+        window.clearTimeout(pendingPoolActivationRef.current);
+        pendingPoolActivationRef.current = null;
+      }
+      pendingPoolTargetIdRef.current = null;
       hasEnteredPlayableStateRef.current = false;
       hasPlayedCurrentVideoRef.current = false;
       stallTrackerRef.current = null;
@@ -1928,6 +1963,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
           ? Boolean(prevCategoryLabelRef.current)
           : Boolean(nextCategoryLabelRef.current);
       if (!canStep) return false;
+      pendingCategorySlideDirRef.current = direction;
       silenceCurrentVideoImmediately();
       onAudioUnlockedRef.current();
       onStepCategoryRef.current(direction);
