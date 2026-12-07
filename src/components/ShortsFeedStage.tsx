@@ -872,7 +872,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       );
 
       if (!hasReadyStandby) {
-        silenceCurrentVideoImmediately(isAdjacent);
+        silenceCurrentVideoImmediately(true);
       }
 
       // Update active refs before pool activation so instant YouTube state events aren't misattributed
@@ -883,7 +883,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
 
       if (nextItem?.id && playerReadyRef.current && currentVideoIdRef.current !== nextItem.id) {
         if (isAdjacent && !hasReadyStandby) {
-          // Defer heavy iframe loadVideoById slightly so the GPU translate3d slide starts cleanly at 60/120fps
+          // Defer heavy iframe loadVideoById briefly so the 150ms GPU translate3d slide starts cleanly
           const deferredId = nextItem.id;
           pendingPoolTargetIdRef.current = deferredId;
           pendingPoolActivationRef.current = window.setTimeout(() => {
@@ -891,14 +891,14 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
             if (activeVideoIdRef.current !== deferredId) return;
             pendingPoolTargetIdRef.current = null;
             activateVideoInPoolRef.current?.(deferredId, ytApiRef.current?.PlayerState);
-          }, 115);
+          }, 75);
         } else {
           activateVideoInPoolRef.current?.(nextItem.id, ytApiRef.current?.PlayerState);
         }
       }
 
       if (isAdjacent) {
-        triggerSlideWindow(240);
+        triggerSlideWindow(155);
       }
       onActiveIndexChangeRef.current(clamped);
     },
@@ -919,7 +919,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     prevRenderedVideoIdRef.current = activeVideoId;
 
     if (videoChanged && Math.abs(delta) === 1 && !listChanged) {
-      triggerSlideWindow(240);
+      triggerSlideWindow(155);
     }
   }, [activeIndex, activeVideoId, currentFirstItemId, triggerSlideWindow]);
 
@@ -1478,13 +1478,15 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
               activeVideoIdRef.current &&
               loadedVideoId !== activeVideoIdRef.current
             );
-            const isWithinSwitchGrace = Date.now() - loadStartedAtRef.current < 260;
-            if (
-              isExplicitMismatch &&
-              (isWithinSwitchGrace ||
-                event.data === YT.PlayerState.ENDED ||
-                event.data === YT.PlayerState.PAUSED)
-            ) {
+            if (isExplicitMismatch) {
+              if (event.data === YT.PlayerState.PLAYING) {
+                try {
+                  event.target.mute();
+                  event.target.pauseVideo();
+                } catch {
+                  // Ignore
+                }
+              }
               return;
             }
 
@@ -2164,12 +2166,12 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       const total = itemsLengthRef.current;
       const containerWidth = container.clientWidth || 360;
       const containerHeight = container.clientHeight || 640;
-      const distThresholdX = Math.max(52, Math.min(115, containerWidth * 0.16));
-      const distThreshold = Math.max(56, containerHeight * 0.16);
-      const hasLeftFlick = velocityX < -0.32 && rawDeltaX < -22;
-      const hasRightFlick = velocityX > 0.32 && rawDeltaX > 22;
-      const hasUpFlick = velocityY < -0.35 && currentOffset < -22;
-      const hasDownFlick = velocityY > 0.35 && currentOffset > 22;
+      const distThresholdX = Math.max(46, Math.min(105, containerWidth * 0.14));
+      const distThreshold = Math.max(48, containerHeight * 0.13);
+      const hasLeftFlick = velocityX < -0.26 && rawDeltaX < -18;
+      const hasRightFlick = velocityX > 0.26 && rawDeltaX > 18;
+      const hasUpFlick = velocityY < -0.28 && currentOffset < -18;
+      const hasDownFlick = velocityY > 0.28 && currentOffset > 18;
       const metRefreshPull =
         pulled >= PULL_REFRESH_THRESHOLD ||
         (peakPulled >= PULL_REFRESH_THRESHOLD + 8 && pulled >= PULL_REFRESH_THRESHOLD - 18);
@@ -2199,7 +2201,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
           switched = commitHorizontalStep(-1);
         }
         if (!switched && Math.abs(currentHorizontalOffset) > 2) {
-          triggerSlideWindow(240);
+          triggerSlideWindow(155);
           window.requestAnimationFrame(() => {
             if (!isDraggingRef.current && trackContainerRef.current) {
               trackContainerRef.current.style.transform = `translate3d(0px, calc(${
@@ -2214,7 +2216,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
           onRefreshRef.current();
         }
         if (Math.abs(currentOffset) > 2) {
-          triggerSlideWindow(240);
+          triggerSlideWindow(155);
           window.requestAnimationFrame(() => {
             if (!isDraggingRef.current && trackContainerRef.current) {
               trackContainerRef.current.style.transform = `translate3d(0px, calc(${
@@ -2229,7 +2231,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
           onRefreshRef.current();
         }
         if (Math.abs(currentOffset) > 2) {
-          triggerSlideWindow(240);
+          triggerSlideWindow(155);
           window.requestAnimationFrame(() => {
             if (!isDraggingRef.current && trackContainerRef.current) {
               trackContainerRef.current.style.transform = `translate3d(0px, calc(${
@@ -2246,7 +2248,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         jumpToSlide(idx - 1);
       } else if (Math.abs(currentOffset) > 2) {
         // Cancelled drag: keep poster visible while springing back cleanly on compositor
-        triggerSlideWindow(240);
+        triggerSlideWindow(155);
         window.requestAnimationFrame(() => {
           if (!isDraggingRef.current && trackContainerRef.current) {
             trackContainerRef.current.style.transform = `translate3d(0px, calc(${
@@ -2387,7 +2389,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         switched = commitHorizontalStep(-1);
       }
       if (!switched && Math.abs(visualOffset) > 2) {
-        triggerSlideWindow(220);
+        triggerSlideWindow(155);
         window.requestAnimationFrame(() => {
           if (!isDraggingRef.current && trackContainerRef.current) {
             trackContainerRef.current.style.transform = `translate3d(0px, calc(${
@@ -2903,7 +2905,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
           ref={trackContainerRef}
           className={`w-full h-full flex flex-col will-change-transform ${
             shouldAnimateTrack
-              ? 'transition-transform duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)]'
+              ? 'transition-transform duration-[150ms] ease-[cubic-bezier(0.22,1,0.36,1)]'
               : 'transition-none'
           }`}
         >
@@ -2934,9 +2936,9 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
               style={{ contain: 'layout style paint' }}
               className="relative w-full h-full shrink-0 flex items-center justify-center overflow-hidden"
             >
-              {/* Full-Frame Thumbnail Poster (smoothly reveals live video behind it) */}
+              {/* Full-Frame Thumbnail Poster (snappy reveal once live matching video plays behind it) */}
               <div
-                className={`absolute inset-0 bg-black transition-opacity duration-150 ${
+                className={`absolute inset-0 bg-black transition-opacity duration-75 ${
                   hidePosterForVideo ? 'opacity-0 pointer-events-none' : 'opacity-100'
                 }`}
               >

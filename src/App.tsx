@@ -3748,7 +3748,7 @@ export function App() {
                       className={`w-full h-full will-change-transform ${
                         isEmptyDragging
                           ? 'transition-none'
-                          : 'transition-transform duration-[250ms] ease-[cubic-bezier(0.22,1,0.36,1)]'
+                          : 'transition-transform duration-[150ms] ease-[cubic-bezier(0.22,1,0.36,1)]'
                       }`}
                     >
                       {loading ? (
