@@ -1,8 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Bookmark,
-  ChevronLeft,
-  ChevronRight,
   ExternalLink,
   Pause,
   PictureInPicture2,
@@ -33,7 +31,6 @@ interface ShortsFeedStageProps {
   isCompactLandscape?: boolean;
   prevCategoryLabel?: string | null;
   nextCategoryLabel?: string | null;
-  categorySwitchBanner?: { label: string; direction: -1 | 1; nonce: number } | null;
   savedSet: Set<string>;
   feedRef: React.RefObject<HTMLDivElement | null>;
   onActiveIndexChange: (index: number) => void;
@@ -501,7 +498,6 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   isCompactLandscape = false,
   prevCategoryLabel = null,
   nextCategoryLabel = null,
-  categorySwitchBanner = null,
   savedSet,
   feedRef,
   onActiveIndexChange,
@@ -588,7 +584,6 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   const dragRafRef = useRef<number | null>(null);
   const isDraggingRef = useRef<boolean>(false);
   const isActivelyDisplacedRef = useRef<boolean>(false);
-  const horizontalPreviewDirRef = useRef<-1 | 1 | null>(null);
   const pullShowRef = useRef<boolean>(false);
   const pullReadyRef = useRef<boolean>(false);
 
@@ -600,7 +595,6 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   const [showPullDragIndicator, setShowPullDragIndicator] = useState(false);
   const [readyToRefresh, setReadyToRefresh] = useState(false);
   const [isActivelyDisplaced, setIsActivelyDisplaced] = useState(false);
-  const [horizontalPreviewDirection, setHorizontalPreviewDirection] = useState<-1 | 1 | null>(null);
   const [isSliding, setIsSliding] = useState(false);
   const [hasError, setHasError] = useState(false);
   const [showBufferingSpinner, setShowBufferingSpinner] = useState(false);
@@ -691,17 +685,6 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     if (nextDisplaced !== isActivelyDisplacedRef.current) {
       isActivelyDisplacedRef.current = nextDisplaced;
       setIsActivelyDisplaced(nextDisplaced);
-    }
-
-    const nextPreviewDir: -1 | 1 | null =
-      horizontalDragPxRef.current > 16 && prevCategoryLabelRef.current
-        ? -1
-        : horizontalDragPxRef.current < -16 && nextCategoryLabelRef.current
-        ? 1
-        : null;
-    if (nextPreviewDir !== horizontalPreviewDirRef.current) {
-      horizontalPreviewDirRef.current = nextPreviewDir;
-      setHorizontalPreviewDirection(nextPreviewDir);
     }
 
     const pulled = pullDistanceRef.current;
@@ -2067,10 +2050,6 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         isActivelyDisplacedRef.current = false;
         setIsActivelyDisplaced(false);
       }
-      if (horizontalPreviewDirRef.current !== null) {
-        horizontalPreviewDirRef.current = null;
-        setHorizontalPreviewDirection(null);
-      }
     };
 
     const handleTouchMove = (e: TouchEvent) => {
@@ -2222,10 +2201,6 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       if (isActivelyDisplacedRef.current) {
         isActivelyDisplacedRef.current = false;
         setIsActivelyDisplaced(false);
-      }
-      if (horizontalPreviewDirRef.current !== null) {
-        horizontalPreviewDirRef.current = null;
-        setHorizontalPreviewDirection(null);
       }
 
       let didChangeSlide = false;
@@ -2412,10 +2387,6 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       if (isActivelyDisplacedRef.current) {
         isActivelyDisplacedRef.current = false;
         setIsActivelyDisplaced(false);
-      }
-      if (horizontalPreviewDirRef.current !== null) {
-        horizontalPreviewDirRef.current = null;
-        setHorizontalPreviewDirection(null);
       }
 
       let switched = false;
@@ -2801,53 +2772,9 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   // so Android WebView / Chromium never freezes video frame composition while audio keeps playing.
   const keepPlayerLayerPainted =
     Boolean(activeVideoId) && !hasError && !isDocPipActive;
-  const horizontalPreviewLabel =
-    horizontalPreviewDirection === -1
-      ? prevCategoryLabel
-      : horizontalPreviewDirection === 1
-      ? nextCategoryLabel
-      : null;
 
   return (
     <div className="relative w-full h-full bg-black overflow-hidden select-none overscroll-none">
-      {/* Horizontal category swipe drag preview */}
-      {!isCompactNativePip && horizontalPreviewDirection && horizontalPreviewLabel && (
-        <div
-          aria-live="polite"
-          className={`gracaplay-toast-enter pointer-events-none absolute top-1/2 -translate-y-1/2 z-40 flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-950/95 border border-white/20 text-xs font-semibold text-white shadow-xl ${
-            horizontalPreviewDirection === -1 ? 'left-3' : 'right-3'
-          }`}
-        >
-          {horizontalPreviewDirection === -1 && (
-            <ChevronLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
-          )}
-          <span className="whitespace-nowrap">{horizontalPreviewLabel}</span>
-          {horizontalPreviewDirection === 1 && (
-            <ChevronRight className="w-4 h-4 shrink-0" aria-hidden="true" />
-          )}
-        </div>
-      )}
-
-      {/* Brief confirmation banner when switching category horizontally */}
-      {!isCompactNativePip && !horizontalPreviewLabel && categorySwitchBanner && (
-        <div
-          key={categorySwitchBanner.nonce}
-          role="status"
-          aria-live="polite"
-          className="gracaplay-toast-enter pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-40"
-        >
-          <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-950/95 border border-white/15 text-xs font-semibold text-white shadow-xl whitespace-nowrap">
-            {categorySwitchBanner.direction === -1 && (
-              <ChevronLeft className="w-3.5 h-3.5 text-zinc-300 shrink-0" aria-hidden="true" />
-            )}
-            <span>{categorySwitchBanner.label}</span>
-            {categorySwitchBanner.direction === 1 && (
-              <ChevronRight className="w-3.5 h-3.5 text-zinc-300 shrink-0" aria-hidden="true" />
-            )}
-          </div>
-        </div>
-      )}
-
       {/* Pull-to-refresh floating indicator */}
       {!isCompactNativePip && (
         <div

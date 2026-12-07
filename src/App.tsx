@@ -5,8 +5,6 @@ import {
   Bell,
   BellRing,
   Bookmark,
-  ChevronLeft,
-  ChevronRight,
   Search,
   X,
 } from 'lucide-react';
@@ -781,12 +779,6 @@ export function App() {
   const [notifModalOpen, setNotifModalOpen] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const videoNotifications = useVideoNotifications(API_BASE_URL);
-  const [categorySwitchBanner, setCategorySwitchBanner] = useState<{
-    label: string;
-    direction: -1 | 1;
-    nonce: number;
-  } | null>(null);
-  const [emptyPreviewDir, setEmptyPreviewDir] = useState<-1 | 1 | null>(null);
   const [isEmptyDragging, setIsEmptyDragging] = useState(false);
   const [exitConfirmVisible, setExitConfirmVisible] = useState(false);
   const [viewportOrientation, setViewportOrientation] = useState(() =>
@@ -826,9 +818,7 @@ export function App() {
   const emptyDragOffsetRef = useRef<number>(0);
   const emptyDragRafRef = useRef<number | null>(null);
   const emptyIsDraggingRef = useRef<boolean>(false);
-  const emptyPreviewDirRef = useRef<-1 | 1 | null>(null);
   const mobileFilterTabRefs = useRef<Partial<Record<ShortCategory, HTMLButtonElement | null>>>({});
-  const categoryBannerTimerRef = useRef<number | null>(null);
   const exitConfirmDeadlineRef = useRef<number>(0);
   const exitConfirmTimerRef = useRef<number | null>(null);
   const allowBrowserExitRef = useRef<boolean>(false);
@@ -2537,30 +2527,9 @@ export function App() {
         direction === -1 ? categoryNavigation.prevItem : categoryNavigation.nextItem;
       if (!target) return;
       handleSelectCategory(target.id);
-      if (categoryBannerTimerRef.current) {
-        window.clearTimeout(categoryBannerTimerRef.current);
-      }
-      setCategorySwitchBanner({
-        label: target.label,
-        direction,
-        nonce: Date.now(),
-      });
-      categoryBannerTimerRef.current = window.setTimeout(() => {
-        categoryBannerTimerRef.current = null;
-        setCategorySwitchBanner(null);
-      }, 850);
     },
     [categoryNavigation.prevItem, categoryNavigation.nextItem, handleSelectCategory]
   );
-
-  useEffect(() => {
-    return () => {
-      if (categoryBannerTimerRef.current) {
-        window.clearTimeout(categoryBannerTimerRef.current);
-        categoryBannerTimerRef.current = null;
-      }
-    };
-  }, []);
 
   useEffect(() => {
     const tabEl = mobileFilterTabRefs.current[activeCategory];
@@ -3262,8 +3231,6 @@ export function App() {
     if (!el || !stageShowsEmptyContainer || showingSearchResults || isNativePipMode) {
       emptyIsDraggingRef.current = false;
       emptyDragOffsetRef.current = 0;
-      emptyPreviewDirRef.current = null;
-      setEmptyPreviewDir(null);
       setIsEmptyDragging(false);
       return;
     }
@@ -3289,16 +3256,6 @@ export function App() {
       const offset = emptyDragOffsetRef.current;
       if (emptyTrackRef.current) {
         emptyTrackRef.current.style.transform = `translate3d(${offset}px, 0, 0)`;
-      }
-      const nextDir: -1 | 1 | null =
-        offset > 14 && categoryNavigation.prevItem
-          ? -1
-          : offset < -14 && categoryNavigation.nextItem
-          ? 1
-          : null;
-      if (nextDir !== emptyPreviewDirRef.current) {
-        emptyPreviewDirRef.current = nextDir;
-        setEmptyPreviewDir(nextDir);
       }
     };
 
@@ -3342,8 +3299,6 @@ export function App() {
       rawDeltaX = 0;
       emptyDragOffsetRef.current = 0;
       emptyIsDraggingRef.current = true;
-      emptyPreviewDirRef.current = null;
-      setEmptyPreviewDir(null);
       setIsEmptyDragging(true);
     };
 
@@ -3388,8 +3343,6 @@ export function App() {
       axis = 'pending';
       emptyIsDraggingRef.current = false;
       emptyDragOffsetRef.current = 0;
-      emptyPreviewDirRef.current = null;
-      setEmptyPreviewDir(null);
       setIsEmptyDragging(false);
 
       if (!wasHorizontal) return;
@@ -3461,8 +3414,6 @@ export function App() {
       if (!wasHorizontal) return;
       emptyIsDraggingRef.current = false;
       emptyDragOffsetRef.current = 0;
-      emptyPreviewDirRef.current = null;
-      setEmptyPreviewDir(null);
       setIsEmptyDragging(false);
 
       if (rawDeltaX <= -threshold || (mouseVx < -0.35 && rawDeltaX < -24)) {
@@ -3782,36 +3733,6 @@ export function App() {
                     ref={emptyStageRef}
                     className="relative w-full h-full overflow-hidden touch-none select-none"
                   >
-                    {emptyPreviewDir === -1 && categoryNavigation.prevItem && (
-                      <div className="gracaplay-toast-enter pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 z-30 flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-950/90 backdrop-blur-md border border-white/20 text-xs font-semibold text-white shadow-xl">
-                        <ChevronLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
-                        <span className="whitespace-nowrap">{categoryNavigation.prevItem.label}</span>
-                      </div>
-                    )}
-                    {emptyPreviewDir === 1 && categoryNavigation.nextItem && (
-                      <div className="gracaplay-toast-enter pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 z-30 flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-950/90 backdrop-blur-md border border-white/20 text-xs font-semibold text-white shadow-xl">
-                        <span className="whitespace-nowrap">{categoryNavigation.nextItem.label}</span>
-                        <ChevronRight className="w-4 h-4 shrink-0" aria-hidden="true" />
-                      </div>
-                    )}
-                    {emptyPreviewDir === null && categorySwitchBanner && (
-                      <div
-                        key={categorySwitchBanner.nonce}
-                        role="status"
-                        aria-live="polite"
-                        className="gracaplay-toast-enter pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-30"
-                      >
-                        <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-950/90 backdrop-blur-md border border-white/15 text-xs font-semibold text-white shadow-xl whitespace-nowrap">
-                          {categorySwitchBanner.direction === -1 && (
-                            <ChevronLeft className="w-3.5 h-3.5 text-zinc-300 shrink-0" aria-hidden="true" />
-                          )}
-                          <span>{categorySwitchBanner.label}</span>
-                          {categorySwitchBanner.direction === 1 && (
-                            <ChevronRight className="w-3.5 h-3.5 text-zinc-300 shrink-0" aria-hidden="true" />
-                          )}
-                        </div>
-                      </div>
-                    )}
                     <div
                       ref={emptyTrackRef}
                       className={`w-full h-full will-change-transform ${
@@ -3879,7 +3800,6 @@ export function App() {
                     isCompactLandscape={useCompactStageHud}
                     prevCategoryLabel={categoryNavigation.prevItem?.label ?? null}
                     nextCategoryLabel={categoryNavigation.nextItem?.label ?? null}
-                    categorySwitchBanner={categorySwitchBanner}
                     savedSet={savedSet}
                     feedRef={feedRef}
                     onActiveIndexChange={setActiveIndex}
