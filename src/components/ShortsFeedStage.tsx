@@ -68,6 +68,428 @@ function formatPlaybackTime(totalSeconds: number): string {
 
 const PULL_REFRESH_THRESHOLD = 76;
 
+interface PlaybackProgressBarHandle {
+  reset: (fallbackDuration?: number) => void;
+  syncTime: (seconds: number, force?: boolean) => void;
+  setDurationHint: (durationSeconds: number) => void;
+  syncToEnd: () => void;
+}
+
+interface PlaybackProgressBarProps {
+  visible: boolean;
+  activeVideoId: string | null;
+  fallbackDuration: number;
+  playerReady: boolean;
+  isPlaying: boolean;
+  hasError: boolean;
+  isCompactLandscape: boolean;
+  getActivePlayer: () => YTPlayer | null;
+  onAudioUnlocked: () => void;
+  clockHandleRef: React.MutableRefObject<PlaybackProgressBarHandle | null>;
+}
+
+const PlaybackProgressBar: React.FC<PlaybackProgressBarProps> = React.memo(({
+  visible,
+  activeVideoId,
+  fallbackDuration,
+  playerReady,
+  isPlaying,
+  hasError,
+  isCompactLandscape,
+  getActivePlayer,
+  onAudioUnlocked,
+  clockHandleRef,
+}) => {
+  const [duration, setDuration] = useState(fallbackDuration > 0 ? fallbackDuration : 0);
+  const [scrubSeconds, setScrubSeconds] = useState<number | null>(null);
+
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const timeLabelRef = useRef<HTMLSpanElement | null>(null);
+  const durationLabelRef = useRef<HTMLSpanElement | null>(null);
+  const fillBarRef = useRef<HTMLDivElement | null>(null);
+  const thumbRef = useRef<HTMLDivElement | null>(null);
+
+  const currentTimeRef = useRef<number>(0);
+  const durationRef = useRef<number>(fallbackDuration > 0 ? fallbackDuration : 0);
+  const isScrubbingRef = useRef<boolean>(false);
+  const seekGraceRef = useRef<{ target: number; until: number } | null>(null);
+  const onAudioUnlockedRef = useRef(onAudioUnlocked);
+  onAudioUnlockedRef.current = onAudioUnlocked;
+
+  const effectiveDuration = duration > 0 ? duration : fallbackDuration;
+  durationRef.current = effectiveDuration;
+
+  const applyVisualProgressToDom = useCallback((timeSec: number, durSec: number) => {
+    const safeDur = durSec > 0 ? durSec : 0;
+    const clamped = safeDur > 0 ? Math.max(0, Math.min(safeDur, timeSec)) : 0;
+    currentTimeRef.current = clamped;
+    const pct = safeDur > 0 ? Math.min(100, Math.max(0, (clamped / safeDur) * 100)) : 0;
+    if (timeLabelRef.current) {
+      timeLabelRef.current.textContent = formatPlaybackTime(clamped);
+    }
+    if (durationLabelRef.current) {
+      durationLabelRef.current.textContent = formatPlaybackTime(safeDur);
+    }
+    if (fillBarRef.current) {
+      fillBarRef.current.style.width = `${pct}%`;
+    }
+    if (thumbRef.current) {
+      thumbRef.current.style.left = `${pct}%`;
+    }
+    if (trackRef.current) {
+      trackRef.current.setAttribute('aria-valuenow', String(Math.round(clamped)));
+      trackRef.current.setAttribute(
+        'aria-valuetext',
+        `${formatPlaybackTime(clamped)} de ${formatPlaybackTime(safeDur)}`
+      );
+    }
+  }, []);
+
+  useEffect(() => {
+    clockHandleRef.current = {
+      reset: (nextFallbackDuration = 0) => {
+        isScrubbingRef.current = false;
+        seekGraceRef.current = null;
+        setScrubSeconds(null);
+        const nextDur = nextFallbackDuration > 0 ? nextFallbackDuration : 0;
+        durationRef.current = nextDur;
+        setDuration(nextDur);
+        applyVisualProgressToDom(0, nextDur);
+      },
+      syncTime: (seconds: number, force = false) => {
+        if (isScrubbingRef.current || !Number.isFinite(seconds) || seconds < 0) return;
+        const grace = seekGraceRef.current;
+        if (grace && !force) {
+          if (Date.now() > grace.until || Math.abs(seconds - grace.target) <= 1.5) {
+            seekGraceRef.current = null;
+            applyVisualProgressToDom(seconds, durationRef.current);
+          }
+          return;
+        }
+        if (force) {
+          seekGraceRef.current = null;
+        }
+        if (force || Math.abs(currentTimeRef.current - seconds) >= 0.2) {
+          applyVisualProgressToDom(seconds, durationRef.current);
+        }
+      },
+      setDurationHint: (durationSeconds: number) => {
+        if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return;
+        if (Math.abs(durationRef.current - durationSeconds) >= 0.5) {
+          durationRef.current = durationSeconds;
+          setDuration(durationSeconds);
+          applyVisualProgressToDom(currentTimeRef.current, durationSeconds);
+        }
+      },
+      syncToEnd: () => {
+        if (durationRef.current > 0) {
+          applyVisualProgressToDom(durationRef.current, durationRef.current);
+        }
+      },
+    };
+    return () => {
+      clockHandleRef.current = null;
+    };
+  }, [applyVisualProgressToDom, clockHandleRef]);
+
+  useEffect(() => {
+    isScrubbingRef.current = false;
+    seekGraceRef.current = null;
+    setScrubSeconds(null);
+    const nextDur = fallbackDuration > 0 ? fallbackDuration : 0;
+    durationRef.current = nextDur;
+    setDuration(nextDur);
+    applyVisualProgressToDom(0, nextDur);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeVideoId]);
+
+  useEffect(() => {
+    if (fallbackDuration > 0 && duration <= 0) {
+      durationRef.current = fallbackDuration;
+      setDuration(fallbackDuration);
+      applyVisualProgressToDom(currentTimeRef.current, fallbackDuration);
+    }
+  }, [fallbackDuration, duration, applyVisualProgressToDom]);
+
+  // Zero-React-render 250ms DOM progress sync (does not re-render feed or even this bar)
+  useEffect(() => {
+    if (!playerReady || !isPlaying) return;
+    const interval = window.setInterval(() => {
+      if (isScrubbingRef.current) return;
+      const player = getActivePlayer();
+      if (!player) return;
+      try {
+        const liveDuration = player.getDuration();
+        let activeDur = durationRef.current;
+        if (Number.isFinite(liveDuration) && liveDuration > 0 && Math.abs(activeDur - liveDuration) >= 0.5) {
+          activeDur = liveDuration;
+          durationRef.current = liveDuration;
+          setDuration(liveDuration);
+        }
+        const liveCurrent = player.getCurrentTime();
+        if (Number.isFinite(liveCurrent) && liveCurrent >= 0) {
+          const grace = seekGraceRef.current;
+          if (grace) {
+            if (Date.now() > grace.until || Math.abs(liveCurrent - grace.target) <= 1.5) {
+              seekGraceRef.current = null;
+              applyVisualProgressToDom(liveCurrent, activeDur);
+            }
+          } else if (Math.abs(currentTimeRef.current - liveCurrent) >= 0.2) {
+            applyVisualProgressToDom(liveCurrent, activeDur);
+          }
+        }
+      } catch {
+        // Ignore
+      }
+    }, 250);
+    return () => window.clearInterval(interval);
+  }, [playerReady, isPlaying, getActivePlayer, applyVisualProgressToDom]);
+
+  const seekToSeconds = useCallback(
+    (nextSeconds: number) => {
+      const player = getActivePlayer();
+      const total = durationRef.current;
+      if (!player || !playerReady || total <= 0) return;
+
+      const clamped = Math.max(0, Math.min(total, nextSeconds));
+      onAudioUnlockedRef.current();
+      seekGraceRef.current = { target: clamped, until: Date.now() + 900 };
+      applyVisualProgressToDom(clamped, total);
+
+      try {
+        player.unMute();
+        player.setVolume(100);
+        player.seekTo(clamped, true);
+      } catch {
+        // Ignore transient seek errors
+      }
+    },
+    [playerReady, getActivePlayer, applyVisualProgressToDom]
+  );
+
+  // Keyboard Left/Right (-10s / +10s) seeking when not typing inside inputs or modals
+  useEffect(() => {
+    const handleKeySeek = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable ||
+          target.getAttribute('role') === 'slider')
+      ) {
+        return;
+      }
+      if (hasError || durationRef.current <= 0) return;
+      if (document.querySelector('[role="dialog"]')) return;
+
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        seekToSeconds(currentTimeRef.current - 10);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        seekToSeconds(currentTimeRef.current + 10);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeySeek);
+    return () => window.removeEventListener('keydown', handleKeySeek);
+  }, [hasError, seekToSeconds]);
+
+  const computeSecondsFromClientX = useCallback((clientX: number) => {
+    const track = trackRef.current;
+    const total = durationRef.current;
+    if (!track || total <= 0) return 0;
+    const rect = track.getBoundingClientRect();
+    if (rect.width <= 0) return 0;
+    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    return ratio * total;
+  }, []);
+
+  const handleTrackPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    if (durationRef.current <= 0 || hasError || !playerReady) return;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore
+    }
+    onAudioUnlockedRef.current();
+    isScrubbingRef.current = true;
+    const nextSec = computeSecondsFromClientX(e.clientX);
+    currentTimeRef.current = nextSec;
+    setScrubSeconds(nextSec);
+  };
+
+  const handleTrackPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    if (!isScrubbingRef.current) return;
+    const nextSec = computeSecondsFromClientX(e.clientX);
+    currentTimeRef.current = nextSec;
+    setScrubSeconds(nextSec);
+  };
+
+  const handleTrackPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    if (!isScrubbingRef.current) return;
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore
+    }
+    const finalSeconds = computeSecondsFromClientX(e.clientX);
+    isScrubbingRef.current = false;
+    setScrubSeconds(null);
+    seekToSeconds(finalSeconds);
+  };
+
+  const handleTrackPointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    isScrubbingRef.current = false;
+    setScrubSeconds(null);
+  };
+
+  const handleTrackKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (durationRef.current <= 0 || hasError) return;
+    const current = scrubSeconds ?? currentTimeRef.current;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      e.stopPropagation();
+      seekToSeconds(current - 5);
+    } else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      e.stopPropagation();
+      seekToSeconds(current + 5);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      e.stopPropagation();
+      seekToSeconds(0);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      e.stopPropagation();
+      seekToSeconds(durationRef.current);
+    }
+  };
+
+  if (!visible) return null;
+
+  const isScrubbing = scrubSeconds !== null;
+  const displayedTime =
+    effectiveDuration > 0
+      ? Math.max(0, Math.min(effectiveDuration, scrubSeconds ?? currentTimeRef.current))
+      : 0;
+  const progressPercent =
+    effectiveDuration > 0
+      ? Math.min(100, Math.max(0, (displayedTime / effectiveDuration) * 100))
+      : 0;
+
+  return (
+    <div
+      data-no-swipe="true"
+      onTouchStart={(e) => e.stopPropagation()}
+      onTouchMove={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+      className={`absolute inset-x-0 bottom-0 z-40 bg-gradient-to-t from-black via-black/85 to-transparent ${
+        isCompactLandscape
+          ? 'px-3.5 pt-1 pb-1.5'
+          : 'px-4 pt-2 pb-2.5 sm:px-5 sm:pb-3'
+      }`}
+    >
+      <div className="flex items-center justify-between gap-2 mb-0.5">
+        <div className="flex items-baseline gap-1 font-mono tabular-nums text-[11px] sm:text-xs leading-none">
+          <span ref={timeLabelRef} className="text-white font-semibold">
+            {formatPlaybackTime(displayedTime)}
+          </span>
+          <span className="text-zinc-500">/</span>
+          <span ref={durationLabelRef} className="text-zinc-300">
+            {formatPlaybackTime(effectiveDuration)}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            disabled={!playerReady || effectiveDuration <= 0}
+            onClick={(e) => {
+              e.stopPropagation();
+              seekToSeconds(currentTimeRef.current - 10);
+            }}
+            aria-label="Voltar 10 segundos"
+            title="Voltar 10 segundos"
+            className="inline-flex items-center gap-1 text-[11px] font-mono tabular-nums font-medium text-zinc-300 hover:text-white active:scale-95 py-1 px-1 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-default"
+          >
+            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>10s</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!playerReady || effectiveDuration <= 0}
+            onClick={(e) => {
+              e.stopPropagation();
+              seekToSeconds(currentTimeRef.current + 10);
+            }}
+            aria-label="Adiantar 10 segundos"
+            title="Adiantar 10 segundos"
+            className="inline-flex items-center gap-1 text-[11px] font-mono tabular-nums font-medium text-zinc-300 hover:text-white active:scale-95 py-1 px-1 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-default"
+          >
+            <span>10s</span>
+            <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      <div
+        ref={trackRef}
+        role="slider"
+        tabIndex={0}
+        aria-label="Barra de reprodução do vídeo"
+        aria-valuemin={0}
+        aria-valuemax={Math.round(effectiveDuration)}
+        aria-valuenow={Math.round(displayedTime)}
+        aria-valuetext={`${formatPlaybackTime(displayedTime)} de ${formatPlaybackTime(
+          effectiveDuration
+        )}`}
+        onPointerDown={handleTrackPointerDown}
+        onPointerMove={handleTrackPointerMove}
+        onPointerUp={handleTrackPointerUp}
+        onPointerCancel={handleTrackPointerCancel}
+        onKeyDown={handleTrackKeyDown}
+        className={`relative w-full flex items-center cursor-pointer touch-none group focus:outline-none focus-visible:ring-1 focus-visible:ring-white/80 rounded ${
+          isCompactLandscape ? 'h-7' : 'h-8'
+        }`}
+      >
+        <div
+          className={`relative w-full bg-white/25 rounded-full transition-[height] duration-100 ${
+            isScrubbing ? 'h-2' : 'h-1 group-hover:h-1.5'
+          }`}
+        >
+          <div
+            ref={fillBarRef}
+            className={`absolute inset-y-0 left-0 bg-white rounded-full pointer-events-none ${
+              isScrubbing ? 'transition-none' : 'transition-[width] duration-250 ease-linear'
+            }`}
+            style={{ width: `${progressPercent}%` }}
+          />
+          <div
+            ref={thumbRef}
+            aria-hidden="true"
+            className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white shadow-[0_0_8px_rgba(0,0,0,0.8)] pointer-events-none ${
+              isScrubbing
+                ? 'scale-110 transition-transform duration-100'
+                : 'scale-90 group-hover:scale-105 transition-[left,transform] duration-250 ease-linear'
+            }`}
+            style={{ left: `${progressPercent}%` }}
+          />
+        </div>
+      </div>
+    </div>
+  );
+});
+
 export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   items,
   activeIndex,
@@ -110,7 +532,9 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   const pipTitleElRef = useRef<HTMLDivElement | null>(null);
   const pipPlayBtnRef = useRef<HTMLButtonElement | null>(null);
   const pipNoticeTimerRef = useRef<number | null>(null);
-  const trackRef = useRef<HTMLDivElement | null>(null);
+  const clockHandleRef = useRef<PlaybackProgressBarHandle | null>(null);
+  const pendingPoolActivationRef = useRef<number | null>(null);
+  const pendingPoolTargetIdRef = useRef<string | null>(null);
   const currentVideoIdRef = useRef<string | null>(null);
   const autoplayCheckTimerRef = useRef<number | null>(null);
   const premiereGuardTimerRef = useRef<number | null>(null);
@@ -167,22 +591,16 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   const horizontalPreviewDirRef = useRef<-1 | 1 | null>(null);
   const pullShowRef = useRef<boolean>(false);
   const pullReadyRef = useRef<boolean>(false);
-  const isScrubbingRef = useRef<boolean>(false);
-  const seekGraceRef = useRef<{ target: number; until: number } | null>(null);
 
   const [playerReady, setPlayerReady] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isVideoVisible, setIsVideoVisible] = useState(false);
   const [isDocPipActive, setIsDocPipActive] = useState(false);
   const [pipNotice, setPipNotice] = useState<string | null>(null);
-  const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(0);
-  const [scrubSeconds, setScrubSeconds] = useState<number | null>(null);
   const [showPullDragIndicator, setShowPullDragIndicator] = useState(false);
   const [readyToRefresh, setReadyToRefresh] = useState(false);
   const [isActivelyDisplaced, setIsActivelyDisplaced] = useState(false);
   const [horizontalPreviewDirection, setHorizontalPreviewDirection] = useState<-1 | 1 | null>(null);
-  const [isDragging, setIsDragging] = useState(false);
   const [isSliding, setIsSliding] = useState(false);
   const [hasError, setHasError] = useState(false);
   const [showBufferingSpinner, setShowBufferingSpinner] = useState(false);
@@ -194,7 +612,6 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     activeShort?.durationSeconds && activeShort.durationSeconds > 0
       ? activeShort.durationSeconds
       : 0;
-  const effectiveDuration = duration > 0 ? duration : fallbackDuration;
 
   const activeVideoIdRef = useRef<string | null>(activeVideoId);
   const activeIndexRef = useRef(activeIndex);
@@ -202,9 +619,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   const audioUnlockedRef = useRef(audioUnlocked);
   const autoAdvanceRef = useRef(autoAdvance);
   const isRefreshingRef = useRef(isRefreshing);
-  const effectiveDurationRef = useRef(effectiveDuration);
   const fallbackDurationRef = useRef(fallbackDuration);
-  const currentTimeRef = useRef(currentTime);
   const hasErrorRef = useRef(hasError);
   const hasPlayedCurrentVideoRef = useRef(false);
   const prevCategoryLabelRef = useRef<string | null>(prevCategoryLabel);
@@ -223,9 +638,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   audioUnlockedRef.current = audioUnlocked;
   autoAdvanceRef.current = autoAdvance;
   isRefreshingRef.current = isRefreshing;
-  effectiveDurationRef.current = effectiveDuration;
   fallbackDurationRef.current = fallbackDuration;
-  currentTimeRef.current = currentTime;
   hasErrorRef.current = hasError;
   prevCategoryLabelRef.current = prevCategoryLabel;
   nextCategoryLabelRef.current = nextCategoryLabel;
@@ -274,16 +687,16 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
 
     const nextDisplaced =
       isDraggingRef.current &&
-      (Math.abs(dragOffsetPxRef.current) > 2 || Math.abs(horizontalDragPxRef.current) > 2);
+      (Math.abs(dragOffsetPxRef.current) > 6 || Math.abs(horizontalDragPxRef.current) > 6);
     if (nextDisplaced !== isActivelyDisplacedRef.current) {
       isActivelyDisplacedRef.current = nextDisplaced;
       setIsActivelyDisplaced(nextDisplaced);
     }
 
     const nextPreviewDir: -1 | 1 | null =
-      horizontalDragPxRef.current > 14 && prevCategoryLabelRef.current
+      horizontalDragPxRef.current > 16 && prevCategoryLabelRef.current
         ? -1
-        : horizontalDragPxRef.current < -14 && nextCategoryLabelRef.current
+        : horizontalDragPxRef.current < -16 && nextCategoryLabelRef.current
         ? 1
         : null;
     if (nextPreviewDir !== horizontalPreviewDirRef.current) {
@@ -292,7 +705,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     }
 
     const pulled = pullDistanceRef.current;
-    const nextPullShow = pulled > 14;
+    const nextPullShow = pulled > 16;
     if (nextPullShow !== pullShowRef.current) {
       pullShowRef.current = nextPullShow;
       setShowPullDragIndicator(nextPullShow);
@@ -320,23 +733,39 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   }, [syncDragVisualsToDom]);
 
   useLayoutEffect(() => {
-    if (!isDraggingRef.current && trackContainerRef.current) {
-      trackContainerRef.current.style.transform = `translate3d(0px, calc(${-activeIndex * 100}% + 0px), 0)`;
+    const trackEl = trackContainerRef.current;
+    if (!isDraggingRef.current && trackEl) {
+      if (isBigNonAdjacentJump) {
+        trackEl.style.transition = 'none';
+        trackEl.style.transform = `translate3d(0px, calc(${-activeIndex * 100}% + 0px), 0)`;
+        window.requestAnimationFrame(() => {
+          if (!isDraggingRef.current && trackContainerRef.current) {
+            trackContainerRef.current.style.transition = '';
+          }
+        });
+      } else {
+        trackEl.style.transition = '';
+        trackEl.style.transform = `translate3d(0px, calc(${-activeIndex * 100}% + 0px), 0)`;
+      }
     }
-  }, [activeIndex, isDragging, isSliding, items.length]);
+  }, [activeIndex, isBigNonAdjacentJump, isSliding, items.length]);
 
   useLayoutEffect(() => {
     if (!isDraggingRef.current && pullIndicatorRef.current) {
       const pullY = isRefreshing ? 14 : -6;
       pullIndicatorRef.current.style.transform = `translate3d(-50%, ${pullY}px, 0)`;
     }
-  }, [isRefreshing, isDragging]);
+  }, [isRefreshing]);
 
   useEffect(() => {
     return () => {
       if (slideTimerRef.current) {
         window.clearTimeout(slideTimerRef.current);
         slideTimerRef.current = null;
+      }
+      if (pendingPoolActivationRef.current) {
+        window.clearTimeout(pendingPoolActivationRef.current);
+        pendingPoolActivationRef.current = null;
       }
       if (dragRafRef.current !== null) {
         window.cancelAnimationFrame(dragRafRef.current);
@@ -368,11 +797,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   }, []);
 
   const resetPlaybackClock = useCallback((nextFallbackDuration = 0) => {
-    isScrubbingRef.current = false;
-    seekGraceRef.current = null;
-    setScrubSeconds(null);
-    setCurrentTime(0);
-    setDuration(nextFallbackDuration > 0 ? nextFallbackDuration : 0);
+    clockHandleRef.current?.reset(nextFallbackDuration);
   }, []);
 
   const silenceCurrentVideoImmediately = useCallback(
@@ -426,6 +851,12 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       const clamped = Math.max(0, Math.min(items.length - 1, nextIndex));
       if (clamped === activeIndexRef.current) return;
 
+      if (pendingPoolActivationRef.current) {
+        window.clearTimeout(pendingPoolActivationRef.current);
+        pendingPoolActivationRef.current = null;
+      }
+      pendingPoolTargetIdRef.current = null;
+
       const isAdjacent = Math.abs(clamped - activeIndexRef.current) === 1;
       audioUnlockedRef.current = true;
       onAudioUnlockedRef.current();
@@ -441,17 +872,29 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       );
 
       if (!hasReadyStandby) {
-        silenceCurrentVideoImmediately(false);
+        silenceCurrentVideoImmediately(isAdjacent);
       }
 
-      // Update active refs before synchronous pool activation so instant YouTube state events aren't misattributed
+      // Update active refs before pool activation so instant YouTube state events aren't misattributed
       activeIndexRef.current = clamped;
       if (nextItem?.id) {
         activeVideoIdRef.current = nextItem.id;
       }
 
       if (nextItem?.id && playerReadyRef.current && currentVideoIdRef.current !== nextItem.id) {
-        activateVideoInPoolRef.current?.(nextItem.id, ytApiRef.current?.PlayerState);
+        if (isAdjacent && !hasReadyStandby) {
+          // Defer heavy iframe loadVideoById slightly so the GPU translate3d slide starts cleanly at 60/120fps
+          const deferredId = nextItem.id;
+          pendingPoolTargetIdRef.current = deferredId;
+          pendingPoolActivationRef.current = window.setTimeout(() => {
+            pendingPoolActivationRef.current = null;
+            if (activeVideoIdRef.current !== deferredId) return;
+            pendingPoolTargetIdRef.current = null;
+            activateVideoInPoolRef.current?.(deferredId, ytApiRef.current?.PlayerState);
+          }, 115);
+        } else {
+          activateVideoInPoolRef.current?.(nextItem.id, ytApiRef.current?.PlayerState);
+        }
       }
 
       if (isAdjacent) {
@@ -501,7 +944,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       setHasError(false);
       setIsVideoVisible(false);
       setShowBufferingSpinner(true);
-      resetPlaybackClock(effectiveDurationRef.current);
+      resetPlaybackClock(fallbackDurationRef.current);
 
       if (autoplayCheckTimerRef.current) {
         window.clearTimeout(autoplayCheckTimerRef.current);
@@ -631,6 +1074,12 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       videoId: string,
       YTStates?: { PLAYING: number; BUFFERING: number; CUED?: number }
     ) => {
+      if (pendingPoolActivationRef.current) {
+        window.clearTimeout(pendingPoolActivationRef.current);
+        pendingPoolActivationRef.current = null;
+      }
+      pendingPoolTargetIdRef.current = null;
+
       const activeSlot = activeSlotRef.current;
       const standbySlot: 0 | 1 = activeSlot === 0 ? 1 : 0;
       const standbyPlayer = slotReadyRef.current[standbySlot] ? playersRef.current[standbySlot] : null;
@@ -657,7 +1106,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         stallTrackerRef.current = null;
         applySlotLayerStyles();
         setHasError(false);
-        resetPlaybackClock(effectiveDurationRef.current);
+        resetPlaybackClock(fallbackDurationRef.current);
 
         if (autoplayCheckTimerRef.current) {
           window.clearTimeout(autoplayCheckTimerRef.current);
@@ -693,12 +1142,12 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
 
           const liveDur = standbyPlayer.getDuration?.();
           if (Number.isFinite(liveDur) && liveDur > 0) {
-            setDuration(liveDur);
+            clockHandleRef.current?.setDurationHint(liveDur);
           }
           const st = standbyPlayer.getPlayerState();
           const cur = standbyPlayer.getCurrentTime?.();
           if (typeof cur === 'number' && cur > 0.65) {
-            seekGraceRef.current = { target: 0, until: Date.now() + 450 };
+            clockHandleRef.current?.syncTime(0, true);
             standbyPlayer.seekTo(0, true);
           }
           if (st !== 1) {
@@ -735,7 +1184,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
             } catch {
               // Ignore
             }
-          }, wasPrimed ? 180 : 650);
+          }, wasPrimed ? 360 : 650);
         } catch {
           // Fallback to clean loadVideoById if standby handle threw
           startPlaybackOnSlot(standbySlot, standbyPlayer, videoId, false, YTStates);
@@ -785,20 +1234,10 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     hasPlayedCurrentVideoRef.current = alreadyPlayingThisVideo;
     setIsVideoVisible(alreadyPlayingThisVideo);
     setIsPlaying(alreadyPlayingThisVideo);
-    setDuration(fallbackDuration > 0 ? fallbackDuration : 0);
-    setCurrentTime(0);
-    setScrubSeconds(null);
-    isScrubbingRef.current = false;
-    seekGraceRef.current = null;
+    clockHandleRef.current?.reset(fallbackDuration);
     setShowBufferingSpinner(Boolean(activeVideoId) && !alreadyPlayingThisVideo && !hasPendingPrimedGrace);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeVideoId]);
-
-  useEffect(() => {
-    if (fallbackDuration > 0 && duration <= 0) {
-      setDuration(fallbackDuration);
-    }
-  }, [fallbackDuration, duration]);
 
   // Safety & stall-recovery watchdog: reveals playing video immediately AND recovers stalled CUED/BUFFERING states
   useEffect(() => {
@@ -916,14 +1355,15 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       slotPrimedRef.current[slotIdx] = false;
       slotKickAttemptedRef.current[slotIdx] = false;
 
-      const startMuted = slotIdx === 1 || (!isNativeCapacitorApp() && !audioUnlockedRef.current);
+      const isActiveSlotAtCreation = slotIdx === activeSlotRef.current;
+      const startMuted = !isActiveSlotAtCreation || (!isNativeCapacitorApp() && !audioUnlockedRef.current);
 
       const player = new YT.Player(mountNode, {
         videoId: initialVid,
         width: '100%',
         height: '100%',
         playerVars: {
-          autoplay: 1,
+          autoplay: isActiveSlotAtCreation ? 1 : 0,
           controls: 0,
           disablekb: 1,
           enablejsapi: 1,
@@ -955,7 +1395,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
             }
 
             if (slotIdx !== activeSlotRef.current) {
-              // Standby slot initialized: ALWAYS mute and silently pre-buffer its assigned video
+              // Standby slot initialized: ALWAYS mute and silently CUE (no background video decoder or stream contention)
               try {
                 event.target.mute();
               } catch {
@@ -964,7 +1404,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
               const assignedId = slotVideoIdsRef.current[slotIdx];
               if (assignedId && assignedId !== initialVid) {
                 try {
-                  event.target.loadVideoById({ videoId: assignedId, startSeconds: 0 });
+                  event.target.cueVideoById({ videoId: assignedId, startSeconds: 0 });
                 } catch {
                   // Ignore
                 }
@@ -974,8 +1414,8 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
                   if (st === YT.PlayerState.PLAYING) {
                     slotPrimedRef.current[slotIdx] = true;
                     event.target.pauseVideo();
-                  } else if (st === YT.PlayerState.CUED || st === -1) {
-                    event.target.playVideo();
+                  } else if (st === YT.PlayerState.CUED) {
+                    slotPrimedRef.current[slotIdx] = true;
                   }
                 } catch {
                   // Ignore
@@ -992,7 +1432,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
             if (cancelledCheck()) return;
 
             if (slotIdx !== activeSlotRef.current) {
-              // IRONCLAD STANDBY ISOLATION: mute always, prime at ~0:00 on first decoded PLAYING frame, never touch active UI
+              // IRONCLAD STANDBY ISOLATION: keep muted, mark primed on CUED/PLAYING without running a second concurrent decoder
               try {
                 event.target.mute();
               } catch {
@@ -1008,29 +1448,18 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
               if (
                 expectedStandbyId &&
                 (!standbyLoadedId || standbyLoadedId === expectedStandbyId) &&
+                event.data === YT.PlayerState.CUED
+              ) {
+                slotPrimedRef.current[slotIdx] = true;
+              } else if (
+                expectedStandbyId &&
+                (!standbyLoadedId || standbyLoadedId === expectedStandbyId) &&
                 event.data === YT.PlayerState.PLAYING
               ) {
                 slotPrimedRef.current[slotIdx] = true;
                 try {
                   event.target.mute();
                   event.target.pauseVideo();
-                  const cur = event.target.getCurrentTime?.();
-                  if (typeof cur === 'number' && cur > 0.65) {
-                    event.target.seekTo(0, true);
-                  }
-                } catch {
-                  // Ignore
-                }
-              } else if (
-                expectedStandbyId &&
-                (!standbyLoadedId || standbyLoadedId === expectedStandbyId) &&
-                event.data === YT.PlayerState.CUED &&
-                !slotKickAttemptedRef.current[slotIdx]
-              ) {
-                slotKickAttemptedRef.current[slotIdx] = true;
-                try {
-                  event.target.mute();
-                  event.target.playVideo();
                 } catch {
                   // Ignore
                 }
@@ -1071,23 +1500,11 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
             try {
               const liveDuration = event.target.getDuration();
               if (Number.isFinite(liveDuration) && liveDuration > 0) {
-                setDuration(liveDuration);
+                clockHandleRef.current?.setDurationHint(liveDuration);
               }
               const liveCurrent = event.target.getCurrentTime();
-              if (
-                !isScrubbingRef.current &&
-                Number.isFinite(liveCurrent) &&
-                liveCurrent >= 0
-              ) {
-                const grace = seekGraceRef.current;
-                if (
-                  !grace ||
-                  Date.now() > grace.until ||
-                  Math.abs(liveCurrent - grace.target) <= 1.5
-                ) {
-                  seekGraceRef.current = null;
-                  setCurrentTime(liveCurrent);
-                }
+              if (Number.isFinite(liveCurrent) && liveCurrent >= 0) {
+                clockHandleRef.current?.syncTime(liveCurrent);
               }
             } catch {
               // Ignore transient metadata reads
@@ -1188,14 +1605,11 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
                 return;
               }
               setShowBufferingSpinner(false);
-              if (effectiveDurationRef.current > 0) {
-                setCurrentTime(effectiveDurationRef.current);
-              }
+              clockHandleRef.current?.syncToEnd();
               if (autoAdvanceRef.current) {
                 onEndedRef.current();
               } else {
-                seekGraceRef.current = { target: 0, until: Date.now() + 500 };
-                setCurrentTime(0);
+                clockHandleRef.current?.syncTime(0, true);
                 event.target.seekTo(0, true);
                 event.target.playVideo();
               }
@@ -1261,7 +1675,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     [startPlaybackOnSlot]
   );
 
-  // Pre-decode thumbnails & silently pre-buffer the next video ONLY AFTER the current video is playing smoothly
+  // Warm adjacent thumbnails & silently CUE the next standby video only after the current video plays smoothly
   const nextPrewarmVideoId =
     activeIndex >= 0 && activeIndex + 1 < items.length
       ? items[activeIndex + 1]?.id ?? null
@@ -1276,24 +1690,6 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       return;
     }
 
-    if (typeof Image !== 'undefined' && items.length > 1) {
-      const candidates = [items[activeIndex + 1], items[activeIndex + 2], items[activeIndex - 1]];
-      for (const candidate of candidates) {
-        if (!candidate?.thumbnailUrl) continue;
-        const img = new Image();
-        img.referrerPolicy = 'no-referrer';
-        img.src = candidate.thumbnailUrl;
-      }
-    }
-
-    if (
-      !nextPrewarmVideoId ||
-      nextPrewarmVideoId === activeVideoId ||
-      standbyFailedIdsRef.current.has(nextPrewarmVideoId)
-    ) {
-      return;
-    }
-
     const navConn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
     if (navConn?.saveData) {
       return;
@@ -1301,6 +1697,26 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
 
     prewarmTimerRef.current = window.setTimeout(() => {
       prewarmTimerRef.current = null;
+      if (isDraggingRef.current) return;
+
+      if (typeof Image !== 'undefined' && items.length > 1) {
+        const candidates = [items[activeIndex + 1], items[activeIndex + 2], items[activeIndex - 1]];
+        for (const candidate of candidates) {
+          if (!candidate?.thumbnailUrl) continue;
+          const img = new Image();
+          img.referrerPolicy = 'no-referrer';
+          img.src = candidate.thumbnailUrl;
+        }
+      }
+
+      if (
+        !nextPrewarmVideoId ||
+        nextPrewarmVideoId === activeVideoId ||
+        standbyFailedIdsRef.current.has(nextPrewarmVideoId)
+      ) {
+        return;
+      }
+
       const YT = ytApiRef.current;
       if (!YT || !activeVideoIdRef.current || activeVideoIdRef.current === nextPrewarmVideoId) {
         return;
@@ -1316,7 +1732,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         ? playersRef.current[standbySlot]
         : null;
       if (!standbyPlayer) {
-        // Standby slot still initializing; update target ID so its onReady loads it right away
+        // Standby slot still initializing; update target ID so its onReady cues it right away
         slotVideoIdsRef.current[standbySlot] = nextPrewarmVideoId;
         slotPrimedRef.current[standbySlot] = false;
         return;
@@ -1331,11 +1747,11 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       slotKickAttemptedRef.current[standbySlot] = false;
       try {
         standbyPlayer.mute();
-        standbyPlayer.loadVideoById({ videoId: nextPrewarmVideoId, startSeconds: 0 });
+        standbyPlayer.cueVideoById({ videoId: nextPrewarmVideoId, startSeconds: 0 });
       } catch {
-        // Ignore transient standby pre-buffer errors
+        // Ignore transient standby cue errors
       }
-    }, 1100);
+    }, 1700);
 
     return () => {
       if (prewarmTimerRef.current) {
@@ -1477,9 +1893,12 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [Boolean(activeVideoId)]);
 
-  // Switch videos (promoting standby slot when pre-buffered, otherwise loading cleanly) on external activeVideoId change
+  // Switch videos (promoting standby slot when pre-cued, otherwise loading cleanly) on external activeVideoId change
   useEffect(() => {
     if (!playerReady || !activeVideoId) {
+      return;
+    }
+    if (pendingPoolTargetIdRef.current === activeVideoId) {
       return;
     }
     if (currentVideoIdRef.current !== activeVideoId) {
@@ -1595,6 +2014,9 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       peakPullDistanceRef.current = 0;
       longPullRefreshArmedRef.current = false;
       isDraggingRef.current = true;
+      if (trackContainerRef.current) {
+        trackContainerRef.current.style.transition = 'none';
+      }
       if (pullShowRef.current) {
         pullShowRef.current = false;
         setShowPullDragIndicator(false);
@@ -1611,7 +2033,6 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         horizontalPreviewDirRef.current = null;
         setHorizontalPreviewDirection(null);
       }
-      setIsDragging(true);
     };
 
     const handleTouchMove = (e: TouchEvent) => {
@@ -1754,15 +2175,22 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         (peakPulled >= PULL_REFRESH_THRESHOLD + 8 && pulled >= PULL_REFRESH_THRESHOLD - 18);
 
       isDraggingRef.current = false;
-      setIsDragging(false);
+      if (trackContainerRef.current) {
+        trackContainerRef.current.style.transition = '';
+      }
       dragOffsetPxRef.current = 0;
       horizontalDragPxRef.current = 0;
       rawHorizontalDeltaRef.current = 0;
-      isActivelyDisplacedRef.current = false;
-      setIsActivelyDisplaced(false);
-      horizontalPreviewDirRef.current = null;
-      setHorizontalPreviewDirection(null);
+      if (isActivelyDisplacedRef.current) {
+        isActivelyDisplacedRef.current = false;
+        setIsActivelyDisplaced(false);
+      }
+      if (horizontalPreviewDirRef.current !== null) {
+        horizontalPreviewDirRef.current = null;
+        setHorizontalPreviewDirection(null);
+      }
 
+      let didChangeSlide = false;
       if (wasHorizontal) {
         let switched = false;
         if (rawDeltaX <= -distThresholdX || hasLeftFlick) {
@@ -1772,6 +2200,13 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         }
         if (!switched && Math.abs(currentHorizontalOffset) > 2) {
           triggerSlideWindow(240);
+          window.requestAnimationFrame(() => {
+            if (!isDraggingRef.current && trackContainerRef.current) {
+              trackContainerRef.current.style.transform = `translate3d(0px, calc(${
+                -activeIndexRef.current * 100
+              }% + 0px), 0)`;
+            }
+          });
         }
       } else if (idx === 0 && pulled > 0) {
         if (!isRefreshingRef.current && metRefreshPull) {
@@ -1779,7 +2214,14 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
           onRefreshRef.current();
         }
         if (Math.abs(currentOffset) > 2) {
-          triggerSlideWindow(260);
+          triggerSlideWindow(240);
+          window.requestAnimationFrame(() => {
+            if (!isDraggingRef.current && trackContainerRef.current) {
+              trackContainerRef.current.style.transform = `translate3d(0px, calc(${
+                -activeIndexRef.current * 100
+              }% + 0px), 0)`;
+            }
+          });
         }
       } else if (wasLongPullArmed && metRefreshPull) {
         if (!isRefreshingRef.current) {
@@ -1787,25 +2229,53 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
           onRefreshRef.current();
         }
         if (Math.abs(currentOffset) > 2) {
-          triggerSlideWindow(260);
+          triggerSlideWindow(240);
+          window.requestAnimationFrame(() => {
+            if (!isDraggingRef.current && trackContainerRef.current) {
+              trackContainerRef.current.style.transform = `translate3d(0px, calc(${
+                -activeIndexRef.current * 100
+              }% + 0px), 0)`;
+            }
+          });
         }
       } else if ((currentOffset <= -distThreshold || hasUpFlick) && idx < total - 1) {
+        didChangeSlide = true;
         jumpToSlide(idx + 1);
       } else if ((currentOffset >= distThreshold || hasDownFlick) && idx > 0) {
+        didChangeSlide = true;
         jumpToSlide(idx - 1);
       } else if (Math.abs(currentOffset) > 2) {
-        // Cancelled drag: keep poster visible while springing back to 0px
-        triggerSlideWindow(260);
+        // Cancelled drag: keep poster visible while springing back cleanly on compositor
+        triggerSlideWindow(240);
+        window.requestAnimationFrame(() => {
+          if (!isDraggingRef.current && trackContainerRef.current) {
+            trackContainerRef.current.style.transform = `translate3d(0px, calc(${
+              -activeIndexRef.current * 100
+            }% + 0px), 0)`;
+          }
+        });
+      }
+
+      if (!didChangeSlide && Math.abs(currentOffset) <= 2 && Math.abs(currentHorizontalOffset) <= 2) {
+        if (trackContainerRef.current) {
+          trackContainerRef.current.style.transform = `translate3d(0px, calc(${
+            -activeIndexRef.current * 100
+          }% + 0px), 0)`;
+        }
       }
 
       pullDistanceRef.current = 0;
       peakPullDistanceRef.current = 0;
       longPullRefreshArmedRef.current = false;
       gestureAxisRef.current = 'pending';
-      pullShowRef.current = false;
-      pullReadyRef.current = false;
-      setShowPullDragIndicator(false);
-      setReadyToRefresh(false);
+      if (pullShowRef.current) {
+        pullShowRef.current = false;
+        setShowPullDragIndicator(false);
+      }
+      if (pullReadyRef.current) {
+        pullReadyRef.current = false;
+        setReadyToRefresh(false);
+      }
       touchStartXRef.current = null;
       touchStartYRef.current = null;
       velocityXRef.current = 0;
@@ -1858,7 +2328,9 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
             mouseDragAxisRef.current = 'horizontal';
             touchDraggedRef.current = true;
             isDraggingRef.current = true;
-            setIsDragging(true);
+            if (trackContainerRef.current) {
+              trackContainerRef.current.style.transition = 'none';
+            }
           } else {
             mouseDragAxisRef.current = 'ignored';
             return;
@@ -1894,13 +2366,19 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       if (!wasHorizontal) return;
 
       isDraggingRef.current = false;
-      setIsDragging(false);
+      if (trackContainerRef.current) {
+        trackContainerRef.current.style.transition = '';
+      }
       horizontalDragPxRef.current = 0;
       rawHorizontalDeltaRef.current = 0;
-      isActivelyDisplacedRef.current = false;
-      setIsActivelyDisplaced(false);
-      horizontalPreviewDirRef.current = null;
-      setHorizontalPreviewDirection(null);
+      if (isActivelyDisplacedRef.current) {
+        isActivelyDisplacedRef.current = false;
+        setIsActivelyDisplaced(false);
+      }
+      if (horizontalPreviewDirRef.current !== null) {
+        horizontalPreviewDirRef.current = null;
+        setHorizontalPreviewDirection(null);
+      }
 
       let switched = false;
       if (rawDeltaX <= -distThresholdX || (vx < -0.35 && rawDeltaX < -24)) {
@@ -1910,6 +2388,13 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       }
       if (!switched && Math.abs(visualOffset) > 2) {
         triggerSlideWindow(220);
+        window.requestAnimationFrame(() => {
+          if (!isDraggingRef.current && trackContainerRef.current) {
+            trackContainerRef.current.style.transform = `translate3d(0px, calc(${
+              -activeIndexRef.current * 100
+            }% + 0px), 0)`;
+          }
+        });
       }
       window.setTimeout(() => {
         touchDraggedRef.current = false;
@@ -1950,165 +2435,6 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       // Ignore
     }
   }, [audioUnlocked, playerReady, getActivePlayer]);
-
-  // Lightweight 250ms progress polling (CSS transition interpolates smoothly between ticks)
-  useEffect(() => {
-    if (!playerReady || !isPlaying) return;
-    const interval = window.setInterval(() => {
-      if (isScrubbingRef.current) return;
-      const player = getActivePlayer();
-      if (!player) return;
-      try {
-        const liveDuration = player.getDuration();
-        const liveCurrent = player.getCurrentTime();
-        if (Number.isFinite(liveDuration) && liveDuration > 0) {
-          setDuration((prev) => (Math.abs(prev - liveDuration) >= 0.5 ? liveDuration : prev));
-        }
-        if (Number.isFinite(liveCurrent) && liveCurrent >= 0) {
-          const grace = seekGraceRef.current;
-          if (grace) {
-            if (
-              Date.now() > grace.until ||
-              Math.abs(liveCurrent - grace.target) <= 1.5
-            ) {
-              seekGraceRef.current = null;
-              setCurrentTime(liveCurrent);
-            }
-          } else {
-            setCurrentTime((prev) => (Math.abs(prev - liveCurrent) >= 0.2 ? liveCurrent : prev));
-          }
-        }
-      } catch {
-        // Ignore
-      }
-    }, 250);
-    return () => window.clearInterval(interval);
-  }, [playerReady, isPlaying, getActivePlayer]);
-
-  const seekToSeconds = useCallback(
-    (nextSeconds: number) => {
-      const player = getActivePlayer();
-      const total = effectiveDurationRef.current;
-      if (!player || !playerReady || total <= 0) return;
-
-      const clamped = Math.max(0, Math.min(total, nextSeconds));
-      onAudioUnlockedRef.current();
-      seekGraceRef.current = { target: clamped, until: Date.now() + 900 };
-      setCurrentTime(clamped);
-
-      try {
-        player.unMute();
-        player.setVolume(100);
-        player.seekTo(clamped, true);
-      } catch {
-        // Ignore transient seek errors
-      }
-    },
-    [playerReady, getActivePlayer]
-  );
-
-  // Keyboard Left/Right (-10s / +10s) seeking when not typing inside inputs or modals
-  useEffect(() => {
-    const handleKeySeek = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable ||
-          target.getAttribute('role') === 'slider')
-      ) {
-        return;
-      }
-      if (hasErrorRef.current || effectiveDurationRef.current <= 0) return;
-      if (document.querySelector('[role="dialog"]')) return;
-
-      if (e.key === 'ArrowLeft') {
-        e.preventDefault();
-        seekToSeconds(currentTimeRef.current - 10);
-      } else if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        seekToSeconds(currentTimeRef.current + 10);
-      }
-    };
-
-    window.addEventListener('keydown', handleKeySeek);
-    return () => window.removeEventListener('keydown', handleKeySeek);
-  }, [seekToSeconds]);
-
-  const computeSecondsFromClientX = useCallback((clientX: number) => {
-    const track = trackRef.current;
-    const total = effectiveDurationRef.current;
-    if (!track || total <= 0) return 0;
-    const rect = track.getBoundingClientRect();
-    if (rect.width <= 0) return 0;
-    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-    return ratio * total;
-  }, []);
-
-  const handleTrackPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.stopPropagation();
-    if (effectiveDuration <= 0 || hasError || !playerReady) return;
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {
-      // Ignore if pointer capture is unavailable
-    }
-    onAudioUnlocked();
-    isScrubbingRef.current = true;
-    setScrubSeconds(computeSecondsFromClientX(e.clientX));
-  };
-
-  const handleTrackPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.stopPropagation();
-    if (!isScrubbingRef.current) return;
-    setScrubSeconds(computeSecondsFromClientX(e.clientX));
-  };
-
-  const handleTrackPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.stopPropagation();
-    if (!isScrubbingRef.current) return;
-    try {
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      }
-    } catch {
-      // Ignore
-    }
-    const finalSeconds = computeSecondsFromClientX(e.clientX);
-    isScrubbingRef.current = false;
-    setScrubSeconds(null);
-    seekToSeconds(finalSeconds);
-  };
-
-  const handleTrackPointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.stopPropagation();
-    isScrubbingRef.current = false;
-    setScrubSeconds(null);
-  };
-
-  const handleTrackKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (effectiveDuration <= 0 || hasError) return;
-    const current = scrubSeconds ?? currentTime;
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
-      e.preventDefault();
-      e.stopPropagation();
-      seekToSeconds(current - 5);
-    } else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
-      e.preventDefault();
-      e.stopPropagation();
-      seekToSeconds(current + 5);
-    } else if (e.key === 'Home') {
-      e.preventDefault();
-      e.stopPropagation();
-      seekToSeconds(0);
-    } else if (e.key === 'End') {
-      e.preventDefault();
-      e.stopPropagation();
-      seekToSeconds(effectiveDuration);
-    }
-  };
 
   const handleTogglePlayPause = () => {
     const wasLocked = !audioUnlockedRef.current;
@@ -2426,23 +2752,13 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     };
   }, [getActivePlayer]);
 
-  const isScrubbing = scrubSeconds !== null;
-  const displayedTime =
-    effectiveDuration > 0
-      ? Math.max(0, Math.min(effectiveDuration, scrubSeconds ?? currentTime))
-      : 0;
-  const progressPercent =
-    effectiveDuration > 0
-      ? Math.min(100, Math.max(0, (displayedTime / effectiveDuration) * 100))
-      : 0;
-
   const isCompactNativePip = Boolean(isNativePipActive);
   const showPullIndicator = !isCompactNativePip && (isRefreshing || showPullDragIndicator);
 
   // Hide the stationary YouTube iframe poster gap while finger-dragging or mid-slide so posters glide together cleanly
   const isScrollingMotion =
     isActivelyDisplaced || isSliding || isPendingAdjacentSlide;
-  const shouldAnimateTrack = !isDragging && !isBigNonAdjacentJump;
+  const shouldAnimateTrack = !isBigNonAdjacentJump;
   // Always keep the YouTube player layer painted at opacity-100 (opaque z-20 slide posters cover it during swipes)
   // so Android WebView / Chromium never freezes video frame composition while audio keeps playing.
   const keepPlayerLayerPainted =
@@ -2460,7 +2776,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       {!isCompactNativePip && horizontalPreviewDirection && horizontalPreviewLabel && (
         <div
           aria-live="polite"
-          className={`gracaplay-toast-enter pointer-events-none absolute top-1/2 -translate-y-1/2 z-40 flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-950/90 backdrop-blur-md border border-white/20 text-xs font-semibold text-white shadow-xl ${
+          className={`gracaplay-toast-enter pointer-events-none absolute top-1/2 -translate-y-1/2 z-40 flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-950/95 border border-white/20 text-xs font-semibold text-white shadow-xl ${
             horizontalPreviewDirection === -1 ? 'left-3' : 'right-3'
           }`}
         >
@@ -2482,7 +2798,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
           aria-live="polite"
           className="gracaplay-toast-enter pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-40"
         >
-          <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-950/90 backdrop-blur-md border border-white/15 text-xs font-semibold text-white shadow-xl whitespace-nowrap">
+          <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-zinc-950/95 border border-white/15 text-xs font-semibold text-white shadow-xl whitespace-nowrap">
             {categorySwitchBanner.direction === -1 && (
               <ChevronLeft className="w-3.5 h-3.5 text-zinc-300 shrink-0" aria-hidden="true" />
             )}
@@ -2507,10 +2823,10 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
           }}
         >
           <div
-            className={`flex items-center gap-2 px-3.5 py-2 rounded-full backdrop-blur-md border text-xs font-semibold shadow-lg whitespace-nowrap transition-colors duration-150 ${
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-full border text-xs font-semibold shadow-lg whitespace-nowrap transition-colors duration-150 ${
               readyToRefresh || isRefreshing
                 ? 'bg-white border-white text-black'
-                : 'bg-zinc-950/95 border-zinc-800 text-zinc-100'
+                : 'bg-zinc-950 border-zinc-800 text-zinc-100'
             }`}
           >
             {isRefreshing ? (
@@ -2587,7 +2903,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
           ref={trackContainerRef}
           className={`w-full h-full flex flex-col will-change-transform ${
             shouldAnimateTrack
-              ? 'transition-transform duration-[250ms] ease-[cubic-bezier(0.22,1,0.36,1)]'
+              ? 'transition-transform duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)]'
               : 'transition-none'
           }`}
         >
@@ -2605,6 +2921,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
                 key={short.id}
                 data-short-id={short.id}
                 aria-hidden="true"
+                style={{ contain: 'layout style paint' }}
                 className="relative w-full h-full shrink-0 overflow-hidden"
               />
             );
@@ -2614,6 +2931,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
             <article
               key={short.id}
               data-short-id={short.id}
+              style={{ contain: 'layout style paint' }}
               className="relative w-full h-full shrink-0 flex items-center justify-center overflow-hidden"
             >
               {/* Full-Frame Thumbnail Poster (smoothly reveals live video behind it) */}
@@ -2822,107 +3140,19 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         </div>
       </div>
 
-      {/* Interactive playback progress & seek bar (isolated from swipe gestures at z-40) */}
-      {activeShort && !hasError && !isCompactNativePip && (
-        <div
-          data-no-swipe="true"
-          onTouchStart={(e) => e.stopPropagation()}
-          onTouchMove={(e) => e.stopPropagation()}
-          onClick={(e) => e.stopPropagation()}
-          className={`absolute inset-x-0 bottom-0 z-40 bg-gradient-to-t from-black via-black/85 to-transparent ${
-            isCompactLandscape
-              ? 'px-3.5 pt-1 pb-1.5'
-              : 'px-4 pt-2 pb-2.5 sm:px-5 sm:pb-3'
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2 mb-0.5">
-            <div className="flex items-baseline gap-1 font-mono tabular-nums text-[11px] sm:text-xs leading-none">
-              <span className="text-white font-semibold">
-                {formatPlaybackTime(displayedTime)}
-              </span>
-              <span className="text-zinc-500">/</span>
-              <span className="text-zinc-300">
-                {formatPlaybackTime(effectiveDuration)}
-              </span>
-            </div>
-
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                disabled={!playerReady || effectiveDuration <= 0}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  seekToSeconds(displayedTime - 10);
-                }}
-                aria-label="Voltar 10 segundos"
-                title="Voltar 10 segundos"
-                className="inline-flex items-center gap-1 text-[11px] font-mono tabular-nums font-medium text-zinc-300 hover:text-white active:scale-95 py-1 px-1 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-default"
-              >
-                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>10s</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={!playerReady || effectiveDuration <= 0}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  seekToSeconds(displayedTime + 10);
-                }}
-                aria-label="Adiantar 10 segundos"
-                title="Adiantar 10 segundos"
-                className="inline-flex items-center gap-1 text-[11px] font-mono tabular-nums font-medium text-zinc-300 hover:text-white active:scale-95 py-1 px-1 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-default"
-              >
-                <span>10s</span>
-                <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-
-          <div
-            ref={trackRef}
-            role="slider"
-            tabIndex={0}
-            aria-label="Barra de reprodução do vídeo"
-            aria-valuemin={0}
-            aria-valuemax={Math.round(effectiveDuration)}
-            aria-valuenow={Math.round(displayedTime)}
-            aria-valuetext={`${formatPlaybackTime(displayedTime)} de ${formatPlaybackTime(
-              effectiveDuration
-            )}`}
-            onPointerDown={handleTrackPointerDown}
-            onPointerMove={handleTrackPointerMove}
-            onPointerUp={handleTrackPointerUp}
-            onPointerCancel={handleTrackPointerCancel}
-            onKeyDown={handleTrackKeyDown}
-            className={`relative w-full flex items-center cursor-pointer touch-none group focus:outline-none focus-visible:ring-1 focus-visible:ring-white/80 rounded ${
-              isCompactLandscape ? 'h-7' : 'h-8'
-            }`}
-          >
-            <div
-              className={`relative w-full bg-white/25 rounded-full transition-[height] duration-100 ${
-                isScrubbing ? 'h-2' : 'h-1 group-hover:h-1.5'
-              }`}
-            >
-              <div
-                className={`absolute inset-y-0 left-0 bg-white rounded-full pointer-events-none ${
-                  isScrubbing ? 'transition-none' : 'transition-[width] duration-250 ease-linear'
-                }`}
-                style={{ width: `${progressPercent}%` }}
-              />
-              <div
-                aria-hidden="true"
-                className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white shadow-[0_0_8px_rgba(0,0,0,0.8)] pointer-events-none ${
-                  isScrubbing
-                    ? 'scale-110 transition-transform duration-100'
-                    : 'scale-90 group-hover:scale-105 transition-[left,transform] duration-250 ease-linear'
-                }`}
-                style={{ left: `${progressPercent}%` }}
-              />
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Isolated interactive playback progress & seek bar (zero re-renders on feed) */}
+      <PlaybackProgressBar
+        visible={Boolean(activeShort && !hasError && !isCompactNativePip)}
+        activeVideoId={activeVideoId}
+        fallbackDuration={fallbackDuration}
+        playerReady={playerReady}
+        isPlaying={isPlaying}
+        hasError={hasError}
+        isCompactLandscape={isCompactLandscape}
+        getActivePlayer={getActivePlayer}
+        onAudioUnlocked={onAudioUnlocked}
+        clockHandleRef={clockHandleRef}
+      />
     </div>
   );
 });

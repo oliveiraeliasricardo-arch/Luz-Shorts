@@ -169,6 +169,7 @@ export const SearchResultsView: React.FC<SearchResultsViewProps> = React.memo(({
                     onFocus={() => onPrefetchVideo?.(item)}
                     onTouchStart={() => onPrefetchVideo?.(item)}
                     onClick={() => onSelectVideo(index)}
+                    style={{ contentVisibility: 'auto', containIntrinsicSize: '0 112px' }}
                     className="w-full group flex items-start gap-3 sm:gap-4 p-2 sm:p-2.5 rounded-xl bg-zinc-950/70 hover:bg-zinc-900/90 border border-zinc-900 hover:border-zinc-700/80 text-left active:scale-[0.985] transition-all duration-150 cursor-pointer"
                   >
                     {/* 16:9 YouTube Thumbnail + Duration Badge */}
@@ -177,6 +178,7 @@ export const SearchResultsView: React.FC<SearchResultsViewProps> = React.memo(({
                         src={item.thumbnailUrl}
                         alt={item.title}
                         loading="lazy"
+                        decoding="async"
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
                       />

@@ -512,70 +512,133 @@ function writeSavedShortsSnapshot(
   }
 }
 
+const pendingDeferredWrites = new Map<string, () => void>();
+let deferredWriteHandle: number | null = null;
+let deferredWriteUsesIdle = false;
+
+function flushDeferredStorageWrites(): void {
+  if (deferredWriteHandle !== null) {
+    if (deferredWriteUsesIdle && typeof window !== 'undefined' && 'cancelIdleCallback' in window) {
+      (window as Window & { cancelIdleCallback: (id: number) => void }).cancelIdleCallback(
+        deferredWriteHandle
+      );
+    } else if (typeof window !== 'undefined') {
+      window.clearTimeout(deferredWriteHandle);
+    }
+    deferredWriteHandle = null;
+    deferredWriteUsesIdle = false;
+  }
+  if (pendingDeferredWrites.size === 0) return;
+  const tasks = Array.from(pendingDeferredWrites.values());
+  pendingDeferredWrites.clear();
+  for (const run of tasks) {
+    try {
+      run();
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+}
+
+function scheduleDeferredStorageWrite(key: string, writeFn: () => void): void {
+  pendingDeferredWrites.set(key, writeFn);
+  if (deferredWriteHandle !== null || typeof window === 'undefined') return;
+  const win = window as Window & {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+  };
+  if (typeof win.requestIdleCallback === 'function') {
+    deferredWriteUsesIdle = true;
+    deferredWriteHandle = win.requestIdleCallback(
+      () => {
+        deferredWriteHandle = null;
+        deferredWriteUsesIdle = false;
+        flushDeferredStorageWrites();
+      },
+      { timeout: 1200 }
+    );
+  } else {
+    deferredWriteUsesIdle = false;
+    deferredWriteHandle = window.setTimeout(() => {
+      deferredWriteHandle = null;
+      flushDeferredStorageWrites();
+    }, 650);
+  }
+}
+
 function writeCachedFeedSnapshot(
   items: ChristianShort[],
   seenSet: Set<string>,
   surfacedSet: Set<string>,
-  seenTitleSet: Set<string>
+  seenTitleSet: Set<string>,
+  options?: { immediate?: boolean }
 ): void {
-  try {
-    const unseenFresh = items.filter(
-      (item) => !isItemRetired(item, seenSet, surfacedSet, seenTitleSet)
-    );
-    if (unseenFresh.length === 0) {
-      localStorage.removeItem(FEED_CACHE_STORAGE_KEY);
-      return;
-    }
+  const performWrite = () => {
+    try {
+      const unseenFresh = items.filter(
+        (item) => !isItemRetired(item, seenSet, surfacedSet, seenTitleSet)
+      );
+      if (unseenFresh.length === 0) {
+        localStorage.removeItem(FEED_CACHE_STORAGE_KEY);
+        return;
+      }
 
-    // Balance snapshot quota evenly across ALL 6 categories so larger categories never crowd out smaller ones
-    const byCat: Record<ContentCategory, ChristianShort[]> = {
-      pregacoes: [],
-      shorts: [],
-      escola_sabatina: [],
-      louvores: [],
-      testemunhos: [],
-      feliz7play: [],
-    };
-    for (const item of unseenFresh) {
-      byCat[item.category].push(item);
-    }
-    const balanced: ChristianShort[] = [];
-    const seenInSnapshot = new Set<string>();
-    let round = 0;
-    while (balanced.length < MAX_CACHED_FEED_ITEMS) {
-      let addedInRound = false;
-      for (const cat of ALL_CONTENT_CATEGORIES) {
-        const list = byCat[cat];
-        if (round < 45 && round < list.length) {
-          const item = list[round];
-          if (!seenInSnapshot.has(item.id)) {
-            seenInSnapshot.add(item.id);
-            balanced.push(item);
-            addedInRound = true;
-            if (balanced.length >= MAX_CACHED_FEED_ITEMS) break;
+      // Balance snapshot quota evenly across ALL 6 categories so larger categories never crowd out smaller ones
+      const byCat: Record<ContentCategory, ChristianShort[]> = {
+        pregacoes: [],
+        shorts: [],
+        escola_sabatina: [],
+        louvores: [],
+        testemunhos: [],
+        feliz7play: [],
+      };
+      for (const item of unseenFresh) {
+        byCat[item.category].push(item);
+      }
+      const balanced: ChristianShort[] = [];
+      const seenInSnapshot = new Set<string>();
+      let round = 0;
+      while (balanced.length < MAX_CACHED_FEED_ITEMS) {
+        let addedInRound = false;
+        for (const cat of ALL_CONTENT_CATEGORIES) {
+          const list = byCat[cat];
+          if (round < 45 && round < list.length) {
+            const item = list[round];
+            if (!seenInSnapshot.has(item.id)) {
+              seenInSnapshot.add(item.id);
+              balanced.push(item);
+              addedInRound = true;
+              if (balanced.length >= MAX_CACHED_FEED_ITEMS) break;
+            }
           }
         }
+        if (!addedInRound) break;
+        round += 1;
       }
-      if (!addedInRound) break;
-      round += 1;
-    }
 
-    const compact = balanced.map((item) =>
-      item.description.length > 160
-        ? { ...item, description: `${item.description.slice(0, 157)}...` }
-        : item
-    );
-    localStorage.setItem(
-      FEED_CACHE_STORAGE_KEY,
-      JSON.stringify({
-        savedAtMs: Date.now(),
-        ymd: getSaoPauloYmdKey(),
-        items: compact,
-      })
-    );
-  } catch {
-    // Ignore storage quota errors
+      const compact = balanced.map((item) =>
+        item.description.length > 160
+          ? { ...item, description: `${item.description.slice(0, 157)}...` }
+          : item
+      );
+      localStorage.setItem(
+        FEED_CACHE_STORAGE_KEY,
+        JSON.stringify({
+          savedAtMs: Date.now(),
+          ymd: getSaoPauloYmdKey(),
+          items: compact,
+        })
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  if (options?.immediate) {
+    pendingDeferredWrites.delete(FEED_CACHE_STORAGE_KEY);
+    performWrite();
+    return;
   }
+  scheduleDeferredStorageWrite(FEED_CACHE_STORAGE_KEY, performWrite);
 }
 
 function foldSearchText(text: string): string {
@@ -656,7 +719,8 @@ function buildInstantBootUnseenState(startupHint: NotificationVideoHint | null):
       diverseReserve,
       new Set(initialSeen),
       new Set(updatedLastTop),
-      new Set(initialTitles)
+      new Set(initialTitles),
+      { immediate: true }
     );
     return { items: diverseReserve, usedUnseenReserve: true };
   }
@@ -1148,11 +1212,9 @@ export function App() {
     if (updateInMemoryRef) {
       lastSessionTopRef.current = next;
     }
-    try {
+    scheduleDeferredStorageWrite(LAST_SESSION_TOP_KEY, () => {
       localStorage.setItem(LAST_SESSION_TOP_KEY, JSON.stringify(next));
-    } catch {
-      // Ignore storage quota errors
-    }
+    });
   }, []);
 
   const compliantBackupRef = useRef<ChristianShort[]>([]);
@@ -1160,42 +1222,58 @@ export function App() {
   const markShortsSeenBatch = useCallback(
     (items: Array<{ id?: string; title?: string; category?: ContentCategory }>) => {
       if (items.length === 0) return;
-      const incomingIds: string[] = [];
-      const incomingTitleKeys: string[] = [];
+
+      const addedIds: string[] = [];
+      const addedTitleKeys: string[] = [];
+
       for (const entry of items) {
-        if (entry.id) incomingIds.push(entry.id);
+        if (entry.id && !seenIdsSetRef.current.has(entry.id)) {
+          seenIdsSetRef.current.add(entry.id);
+          addedIds.push(entry.id);
+        }
         if (entry.title) {
-          incomingTitleKeys.push(...getItemTitleKeys(entry.title, entry.category));
+          for (const key of getItemTitleKeys(entry.title, entry.category)) {
+            if (!seenTitleKeysSetRef.current.has(key)) {
+              seenTitleKeysSetRef.current.add(key);
+              addedTitleKeys.push(key);
+            }
+          }
         }
       }
-      if (incomingIds.length === 0) return;
 
-      const incomingIdSet = new Set(incomingIds);
-      const nextIds = [
-        ...Array.from(incomingIdSet),
-        ...seenIdsRef.current.filter((id) => !incomingIdSet.has(id)),
-      ].slice(0, MAX_SEEN_IDS);
-      seenIdsRef.current = nextIds;
-      seenIdsSetRef.current = new Set(nextIds);
-      try {
-        localStorage.setItem(SEEN_STORAGE_KEY, JSON.stringify(nextIds));
-      } catch {
-        // Ignore storage quota errors
+      if (addedIds.length === 0 && addedTitleKeys.length === 0) {
+        return;
       }
 
-      if (incomingTitleKeys.length > 0) {
-        const incomingTitleSet = new Set(incomingTitleKeys);
-        const nextTitles = [
-          ...Array.from(incomingTitleSet),
-          ...seenTitleKeysRef.current.filter((k) => !incomingTitleSet.has(k)),
-        ].slice(0, MAX_SEEN_TITLES);
-        seenTitleKeysRef.current = nextTitles;
-        seenTitleKeysSetRef.current = new Set(nextTitles);
-        try {
-          localStorage.setItem(SEEN_TITLES_STORAGE_KEY, JSON.stringify(nextTitles));
-        } catch {
-          // Ignore storage quota errors
+      if (addedIds.length > 0) {
+        const mergedIds = [...addedIds, ...seenIdsRef.current];
+        if (mergedIds.length > MAX_SEEN_IDS) {
+          for (let i = MAX_SEEN_IDS; i < mergedIds.length; i += 1) {
+            seenIdsSetRef.current.delete(mergedIds[i]);
+          }
+          mergedIds.length = MAX_SEEN_IDS;
         }
+        seenIdsRef.current = mergedIds;
+        scheduleDeferredStorageWrite(SEEN_STORAGE_KEY, () => {
+          localStorage.setItem(SEEN_STORAGE_KEY, JSON.stringify(seenIdsRef.current));
+        });
+      }
+
+      if (addedTitleKeys.length > 0) {
+        const mergedTitles = [...addedTitleKeys, ...seenTitleKeysRef.current];
+        if (mergedTitles.length > MAX_SEEN_TITLES) {
+          for (let i = MAX_SEEN_TITLES; i < mergedTitles.length; i += 1) {
+            seenTitleKeysSetRef.current.delete(mergedTitles[i]);
+          }
+          mergedTitles.length = MAX_SEEN_TITLES;
+        }
+        seenTitleKeysRef.current = mergedTitles;
+        scheduleDeferredStorageWrite(SEEN_TITLES_STORAGE_KEY, () => {
+          localStorage.setItem(
+            SEEN_TITLES_STORAGE_KEY,
+            JSON.stringify(seenTitleKeysRef.current)
+          );
+        });
       }
 
       if (compliantBackupRef.current.length > 0) {
@@ -2650,6 +2728,7 @@ export function App() {
       if (shown.length > 0) {
         markShortsSeenBatch(shown);
       }
+      flushDeferredStorageWrites();
     };
     const handleVisibilityOrHide = () => {
       if (document.visibilityState === 'hidden') {
@@ -3068,15 +3147,17 @@ export function App() {
       if (topResult?.id) {
         prefetchYouTubeVideoMetadata(topResult.id);
       }
-      if (typeof Image !== 'undefined') {
-        for (const candidate of visibleShorts.slice(0, 3)) {
-          if (!candidate.thumbnailUrl) continue;
-          const img = new Image();
-          img.referrerPolicy = 'no-referrer';
-          img.src = candidate.thumbnailUrl;
+      const imgWarmTimer = window.setTimeout(() => {
+        if (typeof Image !== 'undefined') {
+          for (const candidate of visibleShorts.slice(0, 3)) {
+            if (!candidate.thumbnailUrl) continue;
+            const img = new Image();
+            img.referrerPolicy = 'no-referrer';
+            img.src = candidate.thumbnailUrl;
+          }
         }
-      }
-      return;
+      }, 220);
+      return () => window.clearTimeout(imgWarmTimer);
     }
 
     const currentItem = visibleShorts[activeIndex] ?? visibleShorts[0];
@@ -3527,7 +3608,7 @@ export function App() {
             : 'flex-1 min-h-0 overflow-hidden lg:overflow-visible max-w-[1360px] w-full mx-auto lg:px-6 lg:py-6 flex items-stretch lg:items-start justify-center lg:gap-8'
         }
       >
-        {!isNativePipMode && !isCompactLandscape && (
+        {!isNarrowScreen && !isNativePipMode && !isCompactLandscape && (
           <ShortsSidebar
             activeCategory={activeCategory}
             searchQuery={searchQuery}
@@ -3746,7 +3827,7 @@ export function App() {
               </div>
             </section>
 
-            {!isNativePipMode && !isCompactLandscape && !isHorizontalMode && (
+            {!isNarrowScreen && !isNativePipMode && !isCompactLandscape && !isHorizontalMode && (
               <Suspense
                 fallback={
                   <aside
