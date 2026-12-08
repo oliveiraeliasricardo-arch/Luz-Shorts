@@ -37,6 +37,8 @@ interface NotificationSettingsModalProps {
   onToggleCategory: (category: ContentCategory) => Promise<void>;
   onSendTest: () => Promise<void>;
   onOpenSystemSettings?: () => void;
+  isBatteryOptimized?: boolean;
+  onRequestBatteryExemption?: () => void;
 }
 
 export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps> = ({
@@ -60,6 +62,8 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
   onToggleCategory,
   onSendTest,
   onOpenSystemSettings,
+  isBatteryOptimized = false,
+  onRequestBatteryExemption,
 }) => {
   useEffect(() => {
     if (!isOpen) return;
@@ -184,6 +188,19 @@ export const NotificationSettingsModal: React.FC<NotificationSettingsModalProps>
         ) : supportMode === 'local_only' && !isSubscribed ? (
           <div className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-3.5 text-xs text-zinc-300 leading-relaxed">
             Este navegador não mantém Web Push remoto com o aplicativo totalmente fechado, mas você pode ativar os alertas para verificações periódicas e ao abrir o app.
+          </div>
+        ) : supportMode === 'native_android' && permission === 'granted' && isBatteryOptimized && onRequestBatteryExemption ? (
+          <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs text-amber-200 leading-relaxed space-y-2.5">
+            <p>
+              O Android está limitando a bateria deste aplicativo em segundo plano. Libere o uso sem restrições para receber alertas com o app fechado.
+            </p>
+            <button
+              type="button"
+              onClick={onRequestBatteryExemption}
+              className="px-3 py-1.5 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-100 font-semibold transition-colors cursor-pointer"
+            >
+              Liberar execução em segundo plano
+            </button>
           </div>
         ) : null}
 

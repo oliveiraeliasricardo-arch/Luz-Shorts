@@ -141,6 +141,12 @@ if (fs.existsSync(manifestPath)) {
       '    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />\n    <application'
     );
   }
+  if (!/android\.permission\.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS/i.test(manifest)) {
+    manifest = manifest.replace(
+      /<application\b/i,
+      '    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />\n    <application'
+    );
+  }
   if (!/VideoCheckReceiver/i.test(manifest)) {
     manifest = manifest.replace(
       /<\/application>/i,
@@ -226,14 +232,39 @@ public class BootReceiver extends BroadcastReceiver {
 
 import android.app.job.JobParameters;
 import android.app.job.JobService;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.PowerManager;
 
 public class VideoCheckJobService extends JobService {
   @Override
   public boolean onStartJob(final JobParameters params) {
+    final Context appCtx = getApplicationContext();
     VideoCheckReceiver.EXECUTOR.execute(() -> {
+      PowerManager.WakeLock wakeLock = null;
       try {
-        VideoCheckReceiver.runCheckSync(getApplicationContext());
+        PowerManager pm = (PowerManager) appCtx.getSystemService(Context.POWER_SERVICE);
+        if (pm != null) {
+          wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "gracaplay:video_check_job");
+          wakeLock.setReferenceCounted(false);
+          wakeLock.acquire(35_000L);
+        }
+      } catch (Throwable ignored) {
+        wakeLock = null;
+      }
+      try {
+        SharedPreferences prefs = appCtx.getSharedPreferences(VideoCheckReceiver.PREFS_NAME, Context.MODE_PRIVATE);
+        if (prefs.getBoolean("enabled", false)) {
+          VideoCheckReceiver.schedulePeriodic(appCtx);
+        }
+        VideoCheckReceiver.runCheckSync(appCtx);
       } finally {
+        if (wakeLock != null && wakeLock.isHeld()) {
+          try {
+            wakeLock.release();
+          } catch (Throwable ignored) {
+          }
+        }
         jobFinished(params, false);
       }
     });
@@ -267,6 +298,7 @@ import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.os.Build;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -415,23 +447,33 @@ public class VideoCheckReceiver extends BroadcastReceiver {
     try {
       JobScheduler js = (JobScheduler) appCtx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
       if (js == null) return false;
-      JobInfo.Builder builder = new JobInfo.Builder(
+
+      if (expedited && Build.VERSION.SDK_INT >= 31) {
+        try {
+          JobInfo expeditedJob = new JobInfo.Builder(
+            ONE_SHOT_JOB_ID,
+            new ComponentName(appCtx, VideoCheckJobService.class)
+          )
+            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+            .setExpedited(true)
+            .build();
+          if (js.schedule(expeditedJob) == JobScheduler.RESULT_SUCCESS) {
+            return true;
+          }
+        } catch (Throwable ignored) {
+          // Expedited jobs cannot specify minimum latency / deadline or may hit quota; fallback below
+        }
+      }
+
+      JobInfo standardJob = new JobInfo.Builder(
         ONE_SHOT_JOB_ID,
         new ComponentName(appCtx, VideoCheckJobService.class)
       )
         .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-        .setMinimumLatency(0L);
-      if (expedited && Build.VERSION.SDK_INT >= 31) {
-        try {
-          builder.setExpedited(true);
-        } catch (Throwable ignored) {
-          builder.setOverrideDeadline(15_000L);
-        }
-      } else {
-        builder.setOverrideDeadline(15_000L);
-      }
-      int status = js.schedule(builder.build());
-      return status == JobScheduler.RESULT_SUCCESS;
+        .setMinimumLatency(0L)
+        .setOverrideDeadline(30_000L)
+        .build();
+      return js.schedule(standardJob) == JobScheduler.RESULT_SUCCESS;
     } catch (Throwable ignored) {
       return false;
     }
@@ -441,17 +483,35 @@ public class VideoCheckReceiver extends BroadcastReceiver {
   public void onReceive(Context context, Intent intent) {
     final Context appCtx = context.getApplicationContext();
     SharedPreferences prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-    if (prefs.getBoolean("enabled", false)) {
-      schedulePeriodic(appCtx);
-      if (dispatchBackgroundJob(appCtx, true)) {
-        return;
-      }
+    if (!prefs.getBoolean("enabled", false)) {
+      return;
+    }
+    schedulePeriodic(appCtx);
+    if (dispatchBackgroundJob(appCtx, true)) {
+      return;
     }
     final PendingResult pendingResult = goAsync();
     EXECUTOR.execute(() -> {
+      PowerManager.WakeLock wakeLock = null;
+      try {
+        PowerManager pm = (PowerManager) appCtx.getSystemService(Context.POWER_SERVICE);
+        if (pm != null) {
+          wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "gracaplay:video_check_rx");
+          wakeLock.setReferenceCounted(false);
+          wakeLock.acquire(25_000L);
+        }
+      } catch (Throwable ignored) {
+        wakeLock = null;
+      }
       try {
         checkAndNotify(appCtx, false);
       } finally {
+        if (wakeLock != null && wakeLock.isHeld()) {
+          try {
+            wakeLock.release();
+          } catch (Throwable ignored) {
+          }
+        }
         pendingResult.finish();
       }
     });
@@ -499,6 +559,12 @@ public class VideoCheckReceiver extends BroadcastReceiver {
     String categoriesCsv = prefs.getString("categories", "pregacoes,shorts,escola_sabatina,louvores,testemunhos,feliz7play");
     String apiBaseUrl = prefs.getString("apiBaseUrl", "");
     String knownCsv = prefs.getString("knownIds", "");
+    long lastCheckAt = prefs.getLong(KEY_LAST_CHECK_AT, 0L);
+    if (!forceTest && knownCsv != null && !knownCsv.isEmpty() && lastCheckAt > 0L) {
+      if ((System.currentTimeMillis() - lastCheckAt) < 90_000L) {
+        return;
+      }
+    }
     List<String> knownList = new ArrayList<>();
     Set<String> knownSet = new HashSet<>();
     if (knownCsv != null && !knownCsv.isEmpty()) {
@@ -947,7 +1013,7 @@ public class VideoCheckReceiver extends BroadcastReceiver {
     List<Callable<Void>> tasks = new ArrayList<>();
     for (final String[] feed : feeds) {
       tasks.add(() -> {
-        String xml = httpGet(feed[0], 3500);
+        String xml = httpGet(feed[0], 7500);
         if (xml == null || xml.isEmpty()) return null;
         Matcher mEntry = entryPat.matcher(xml);
         int count = 0;
@@ -1008,7 +1074,7 @@ public class VideoCheckReceiver extends BroadcastReceiver {
     }
 
     try {
-      List<Future<Void>> futures = FEED_POOL.invokeAll(tasks, 12000, TimeUnit.MILLISECONDS);
+      List<Future<Void>> futures = FEED_POOL.invokeAll(tasks, 20_000L, TimeUnit.MILLISECONDS);
       for (Future<Void> f : futures) {
         if (!f.isDone()) f.cancel(true);
       }
@@ -1033,6 +1099,7 @@ public class VideoCheckReceiver extends BroadcastReceiver {
     try {
       URL url = new URL(urlStr);
       conn = (HttpURLConnection) url.openConnection();
+      conn.setInstanceFollowRedirects(true);
       conn.setConnectTimeout(timeoutMs);
       conn.setReadTimeout(timeoutMs);
       conn.setRequestMethod("GET");
@@ -1074,6 +1141,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.provider.Settings;
 import android.util.Rational;
 import android.webkit.JavascriptInterface;
@@ -1515,13 +1583,48 @@ public class MainActivity extends BridgeActivity {
     }
 
     @JavascriptInterface
+    public boolean isIgnoringBatteryOptimizations() {
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+        return true;
+      }
+      try {
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        return pm == null || pm.isIgnoringBatteryOptimizations(getPackageName());
+      } catch (Throwable ignored) {
+        return true;
+      }
+    }
+
+    @JavascriptInterface
+    public void requestIgnoreBatteryOptimizations() {
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+        return;
+      }
+      mainHandler.post(() -> {
+        try {
+          Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+          intent.setData(android.net.Uri.parse("package:" + getPackageName()));
+          intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+          startActivity(intent);
+        } catch (Throwable err) {
+          try {
+            Intent fallback = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+            fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(fallback);
+          } catch (Throwable ignored) {
+          }
+        }
+      });
+    }
+
+    @JavascriptInterface
     public void enable(String categoriesCsv, String apiBaseUrl) {
       SharedPreferences prefs = getSharedPreferences(VideoCheckReceiver.PREFS_NAME, MODE_PRIVATE);
       prefs.edit()
         .putBoolean("enabled", true)
         .putString("categories", categoriesCsv != null ? categoriesCsv : "")
         .putString("apiBaseUrl", apiBaseUrl != null ? apiBaseUrl : "")
-        .apply();
+        .commit();
       VideoCheckReceiver.schedulePeriodic(MainActivity.this);
       VideoCheckReceiver.warmOrCheckAsync(MainActivity.this, false);
     }
@@ -1532,13 +1635,13 @@ public class MainActivity extends BridgeActivity {
       prefs.edit()
         .putString("categories", categoriesCsv != null ? categoriesCsv : "")
         .putString("apiBaseUrl", apiBaseUrl != null ? apiBaseUrl : "")
-        .apply();
+        .commit();
     }
 
     @JavascriptInterface
     public void disable() {
       SharedPreferences prefs = getSharedPreferences(VideoCheckReceiver.PREFS_NAME, MODE_PRIVATE);
-      prefs.edit().putBoolean("enabled", false).apply();
+      prefs.edit().putBoolean("enabled", false).commit();
       VideoCheckReceiver.cancelPeriodic(MainActivity.this);
     }
 
@@ -1548,7 +1651,10 @@ public class MainActivity extends BridgeActivity {
       prefs.edit()
         .putString("categories", categoriesCsv != null ? categoriesCsv : "")
         .putString("apiBaseUrl", apiBaseUrl != null ? apiBaseUrl : "")
-        .apply();
+        .commit();
+      if (prefs.getBoolean("enabled", false)) {
+        VideoCheckReceiver.schedulePeriodic(MainActivity.this);
+      }
       VideoCheckReceiver.warmOrCheckAsync(MainActivity.this, true);
     }
 

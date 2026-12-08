@@ -277,6 +277,40 @@ function buildVideoDeepLinkUrl(video: Pick<ChristianShort, 'id' | 'title' | 'cha
   return `/?${params.toString()}`;
 }
 
+function buildBoundedPushPayload(payload: {
+  title: string;
+  body: string;
+  icon: string;
+  badge: string;
+  image?: string;
+  tag: string;
+  renotify?: boolean;
+  videoId?: string;
+  videoTitle?: string;
+  channelTitle?: string;
+  category?: string;
+  url: string;
+}): string {
+  const normalized = {
+    ...payload,
+    title: payload.title.slice(0, 120),
+    body: payload.body.slice(0, 220),
+    videoTitle: payload.videoTitle?.slice(0, 140),
+    channelTitle: payload.channelTitle?.slice(0, 80),
+  };
+  let serialized = JSON.stringify(normalized);
+  if (Buffer.byteLength(serialized, 'utf8') > 3500) {
+    serialized = JSON.stringify({
+      ...normalized,
+      title: normalized.title.slice(0, 80),
+      body: normalized.body.slice(0, 120),
+      videoTitle: undefined,
+      channelTitle: undefined,
+    });
+  }
+  return serialized;
+}
+
 function buildVideoNotificationPayload(video: ChristianShort, extraCount = 0) {
   const catLabel = CATEGORY_LABELS[video.category] || 'Cristão';
   const title =
@@ -287,7 +321,7 @@ function buildVideoNotificationPayload(video: ChristianShort, extraCount = 0) {
     ? `${video.title} — ${video.channelTitle}`
     : video.title;
 
-  return JSON.stringify({
+  return buildBoundedPushPayload({
     title,
     body,
     icon: '/pwa-192x192.png',
@@ -305,22 +339,43 @@ function buildVideoNotificationPayload(video: ChristianShort, extraCount = 0) {
 async function deliverNotification(
   subRecord: StoredPushSubscription,
   payloadJson: string
-): Promise<'sent' | 'expired' | 'failed'> {
+): Promise<{ status: 'sent' | 'expired' | 'failed'; reason?: string }> {
   try {
     await webpush.sendNotification(subRecord.subscription, payloadJson, {
       TTL: 60 * 60 * 12,
       urgency: 'high',
     });
-    return 'sent';
+    return { status: 'sent' };
   } catch (err: unknown) {
     const statusCode =
       typeof err === 'object' && err !== null && 'statusCode' in err
         ? Number((err as { statusCode?: number }).statusCode)
         : 0;
     if (statusCode === 404 || statusCode === 410) {
-      return 'expired';
+      return { status: 'expired', reason: `HTTP ${statusCode}` };
     }
-    return 'failed';
+    if (statusCode === 400 || statusCode === 0) {
+      try {
+        await webpush.sendNotification(subRecord.subscription, payloadJson, {
+          TTL: 60 * 60 * 12,
+        });
+        return { status: 'sent' };
+      } catch (retryErr: unknown) {
+        const retryCode =
+          typeof retryErr === 'object' && retryErr !== null && 'statusCode' in retryErr
+            ? Number((retryErr as { statusCode?: number }).statusCode)
+            : statusCode;
+        const msg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+        console.warn('[GraçaPlay Push] Delivery failed after retry:', retryCode, msg);
+        return {
+          status: retryCode === 404 || retryCode === 410 ? 'expired' : 'failed',
+          reason: retryCode ? `HTTP ${retryCode}` : msg,
+        };
+      }
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn('[GraçaPlay Push] Delivery failed:', statusCode, msg);
+    return { status: 'failed', reason: statusCode ? `HTTP ${statusCode}` : msg };
   }
 }
 
@@ -359,7 +414,7 @@ export async function sendTestPushToEndpoint(
   }
 
   const payloadJson = sampleVideo
-    ? JSON.stringify({
+    ? buildBoundedPushPayload({
         title: `GraçaPlay · Notificações ativadas`,
         body: `Exemplo: ${sampleVideo.title}${sampleVideo.channelTitle ? ` — ${sampleVideo.channelTitle}` : ''}`,
         icon: '/pwa-192x192.png',
@@ -373,7 +428,7 @@ export async function sendTestPushToEndpoint(
         category: sampleVideo.category,
         url: buildVideoDeepLinkUrl(sampleVideo),
       })
-    : JSON.stringify({
+    : buildBoundedPushPayload({
         title: 'GraçaPlay · Notificações ativadas',
         body: 'Você receberá avisos aqui sempre que entrarem novos vídeos cristãos.',
         icon: '/pwa-192x192.png',
@@ -384,17 +439,17 @@ export async function sendTestPushToEndpoint(
       });
 
   const outcome = await deliverNotification(record, payloadJson);
-  if (outcome === 'expired') {
+  if (outcome.status === 'expired') {
     removePushSubscription(record.subscription.endpoint);
     return {
       ok: false,
       error: 'A inscrição anterior expirou neste navegador. Ative novamente.',
     };
   }
-  if (outcome === 'failed') {
+  if (outcome.status === 'failed') {
     return {
       ok: false,
-      error: 'Não foi possível entregar o push de teste neste ambiente.',
+      error: `Não foi possível entregar o push de teste (${outcome.reason || 'ambiente indisponível'}).`,
     };
   }
   return { ok: true, videoTitle: sampleVideo?.title };
@@ -444,7 +499,9 @@ export async function checkAndNotifyNewVideos(): Promise<{
     if (state.knownVideoIds.length === 0) {
       state.knownVideoIds = playable.map((v) => v.id).slice(0, MAX_KNOWN_IDS);
       persistStore();
-      return { checked: playable.length, notified: 0 };
+      lastCheckAtIso = new Date().toISOString();
+      lastCheckSummary = { checked: playable.length, notified: 0 };
+      return lastCheckSummary;
     }
 
     const knownSet = new Set(state.knownVideoIds);
@@ -468,7 +525,9 @@ export async function checkAndNotifyNewVideos(): Promise<{
     }
 
     if (newlyReleased.length === 0 || state.subscriptions.length === 0) {
-      return { checked: playable.length, notified: 0 };
+      lastCheckAtIso = new Date().toISOString();
+      lastCheckSummary = { checked: playable.length, notified: 0 };
+      return lastCheckSummary;
     }
 
     let notifiedCount = 0;
@@ -486,13 +545,13 @@ export async function checkAndNotifyNewVideos(): Promise<{
       const payloadJson = buildVideoNotificationPayload(leadVideo, matching.length - 1);
       const outcome = await deliverNotification(subRecord, payloadJson);
 
-      if (outcome === 'sent') {
+      if (outcome.status === 'sent') {
         notifiedCount += 1;
         subRecord.lastNotifiedVideoIds = [
           ...matching.map((v) => v.id),
           ...(subRecord.lastNotifiedVideoIds || []),
         ].slice(0, 200);
-      } else if (outcome === 'expired') {
+      } else if (outcome.status === 'expired') {
         expiredEndpoints.push(subRecord.subscription.endpoint);
       }
     }

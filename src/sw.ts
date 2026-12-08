@@ -165,14 +165,44 @@ sw.addEventListener('message', (rawEvent) => {
   const event = rawEvent as MessageEvent<{
     type?: string;
     categories?: string[];
+    knownIds?: string[];
   }>;
   if (event.data?.type === 'GRACAPLAY_SYNC_NOTIF_PREFS') {
     const cats = Array.isArray(event.data.categories) ? event.data.categories : undefined;
-    void readSwNotifState().then((cur) =>
-      writeSwNotifState({ ...cur, categories: cats })
-    );
+    const incomingKnown = Array.isArray(event.data.knownIds)
+      ? event.data.knownIds.filter((id): id is string => typeof id === 'string' && id.length > 0)
+      : [];
+    void readSwNotifState().then((cur) => {
+      const mergedIds =
+        incomingKnown.length > 0
+          ? Array.from(new Set([...incomingKnown, ...cur.notifiedIds])).slice(0, 250)
+          : cur.notifiedIds;
+      return writeSwNotifState({
+        ...cur,
+        categories: cats ?? cur.categories,
+        notifiedIds: mergedIds,
+      });
+    });
   }
 });
+
+async function showSafeNotification(
+  title: string,
+  options: NotificationOptions & { image?: string; renotify?: boolean }
+): Promise<void> {
+  try {
+    await sw.registration.showNotification(title, options);
+  } catch {
+    const fallbackOptions: NotificationOptions = {
+      body: options.body,
+      icon: options.icon,
+      badge: options.badge,
+      tag: options.tag,
+      data: options.data,
+    };
+    await sw.registration.showNotification(title, fallbackOptions);
+  }
+}
 
 function buildSwDeepLinkUrl(
   videoId?: string,
@@ -234,7 +264,7 @@ sw.addEventListener('push', (rawEvent) => {
     }
 
     const tag = data.tag || `gracaplay-${data.videoId || 'update'}`;
-    await sw.registration.showNotification(title, {
+    await showSafeNotification(title, {
       body,
       icon: data.icon || '/pwa-192x192.png',
       badge: data.badge || '/pwa-192x192.png',
@@ -320,64 +350,69 @@ sw.addEventListener('notificationclick', (rawEvent) => {
   event.waitUntil(focusOrOpen());
 });
 
+async function checkLatestVideosInBg(): Promise<void> {
+  try {
+    const state = await readSwNotifState();
+    const catQuery =
+      state.categories && state.categories.length > 0
+        ? `?categories=${encodeURIComponent(state.categories.join(','))}`
+        : '';
+    const res = await fetch(`/api/push/latest${catQuery}`, {
+      cache: 'no-store',
+    });
+    if (!res.ok) return;
+    const json = (await res.json()) as {
+      items?: Array<{
+        id: string;
+        title: string;
+        channelTitle?: string;
+        category?: string;
+        thumbnailUrl?: string;
+      }>;
+    };
+    const items = json.items ?? [];
+    const seenSet = new Set(state.notifiedIds);
+    const fresh = items.find((item) => item?.id && !seenSet.has(item.id));
+    if (!fresh) return;
+
+    await recordNotifiedVideoId(fresh.id);
+    await showSafeNotification('Novo vídeo no GraçaPlay', {
+      body: fresh.channelTitle
+        ? `${fresh.title} — ${fresh.channelTitle}`
+        : fresh.title,
+      icon: '/pwa-192x192.png',
+      badge: '/pwa-192x192.png',
+      image: fresh.thumbnailUrl,
+      tag: `gracaplay-new-${fresh.id}`,
+      renotify: true,
+      data: {
+        videoId: fresh.id,
+        videoTitle: fresh.title,
+        channelTitle: fresh.channelTitle,
+        category: fresh.category,
+        url: buildSwDeepLinkUrl(
+          fresh.id,
+          fresh.title,
+          fresh.channelTitle,
+          fresh.category
+        ),
+      },
+    });
+  } catch {
+    // Non-fatal background sync failure
+  }
+}
+
 sw.addEventListener('periodicsync', (rawEvent) => {
   const event = rawEvent as SwPeriodicSyncEvent;
   if (event.tag !== 'gracaplay-new-videos') return;
+  event.waitUntil(checkLatestVideosInBg());
+});
 
-  const checkLatestInBg = async () => {
-    try {
-      const state = await readSwNotifState();
-      const catQuery =
-        state.categories && state.categories.length > 0
-          ? `?categories=${encodeURIComponent(state.categories.join(','))}`
-          : '';
-      const res = await fetch(`/api/push/latest${catQuery}`, {
-        cache: 'no-store',
-      });
-      if (!res.ok) return;
-      const json = (await res.json()) as {
-        items?: Array<{
-          id: string;
-          title: string;
-          channelTitle?: string;
-          category?: string;
-          thumbnailUrl?: string;
-        }>;
-      };
-      const items = json.items ?? [];
-      const seenSet = new Set(state.notifiedIds);
-      const fresh = items.find((item) => item?.id && !seenSet.has(item.id));
-      if (!fresh) return;
-
-      await recordNotifiedVideoId(fresh.id);
-      await sw.registration.showNotification('Novo vídeo no GraçaPlay', {
-        body: fresh.channelTitle
-          ? `${fresh.title} — ${fresh.channelTitle}`
-          : fresh.title,
-        icon: '/pwa-192x192.png',
-        badge: '/pwa-192x192.png',
-        image: fresh.thumbnailUrl,
-        tag: `gracaplay-new-${fresh.id}`,
-        renotify: true,
-        data: {
-          videoId: fresh.id,
-          videoTitle: fresh.title,
-          channelTitle: fresh.channelTitle,
-          category: fresh.category,
-          url: buildSwDeepLinkUrl(
-            fresh.id,
-            fresh.title,
-            fresh.channelTitle,
-            fresh.category
-          ),
-        },
-      });
-    } catch {
-      // Non-fatal background sync failure
-    }
-  };
-
-  event.waitUntil(checkLatestInBg());
+sw.addEventListener('sync', (rawEvent) => {
+  const event = rawEvent as SwPeriodicSyncEvent;
+  if (event.tag !== 'gracaplay-new-videos') return;
+  event.waitUntil(checkLatestVideosInBg());
 });
 
 interface SwPushSubscriptionChangeEvent extends Event {

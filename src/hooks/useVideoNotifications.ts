@@ -29,6 +29,8 @@ interface NativeNotificationBridge {
   disable?: () => void;
   sendTestNotification?: (categoriesCsv: string, apiBaseUrl: string) => void;
   consumePendingVideoId?: () => string;
+  isIgnoringBatteryOptimizations?: () => boolean;
+  requestIgnoreBatteryOptimizations?: () => void;
 }
 
 function getNativeNotificationBridge(): NativeNotificationBridge | null {
@@ -158,11 +160,15 @@ async function syncPrefsToServiceWorker(
     controller?.postMessage({
       type: 'GRACAPLAY_SYNC_NOTIF_PREFS',
       categories,
+      knownIds: readLocalNotifiedIds(),
     });
     const regWithSync = reg as
       | (ServiceWorkerRegistration & {
           periodicSync?: {
             register: (tag: string, options?: { minInterval?: number }) => Promise<void>;
+          };
+          sync?: {
+            register: (tag: string) => Promise<void>;
           };
         })
       | null;
@@ -171,8 +177,11 @@ async function syncPrefsToServiceWorker(
         minInterval: 5 * 60 * 1000,
       });
     }
+    if (regWithSync?.sync?.register) {
+      await regWithSync.sync.register('gracaplay-new-videos');
+    }
   } catch {
-    // Periodic sync requires installed PWA & permission; safe to ignore when unavailable
+    // Periodic/Background sync requires installed PWA & permission; safe to ignore when unavailable
   }
 }
 
@@ -366,6 +375,14 @@ export function useVideoNotifications(apiBaseUrl = '') {
   );
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [isBatteryOptimized, setIsBatteryOptimized] = useState<boolean>(() => {
+    if (!nativeBridge?.isIgnoringBatteryOptimizations) return false;
+    try {
+      return !nativeBridge.isIgnoringBatteryOptimizations();
+    } catch {
+      return false;
+    }
+  });
   const [permission, setPermission] = useState<NotificationPermissionState>(() => {
     if (nativeBridge) {
       const state = nativeBridge.getPermissionState?.();
@@ -478,6 +495,18 @@ export function useVideoNotifications(apiBaseUrl = '') {
   // Sync existing subscription & native permission on mount
   useEffect(() => {
     if (nativeBridge) {
+      const syncBatteryStatus = () => {
+        if (!nativeBridge.isIgnoringBatteryOptimizations) {
+          setIsBatteryOptimized(false);
+          return;
+        }
+        try {
+          setIsBatteryOptimized(!nativeBridge.isIgnoringBatteryOptimizations());
+        } catch {
+          setIsBatteryOptimized(false);
+        }
+      };
+
       const syncNative = () => {
         const state = nativeBridge.getPermissionState?.();
         const perm: NotificationPermissionState =
@@ -486,6 +515,7 @@ export function useVideoNotifications(apiBaseUrl = '') {
         const enabled = Boolean(nativeBridge.isEnabled?.()) && perm === 'granted';
         setIsSubscribed(enabled);
         setPushChannelStatus(enabled ? 'native' : 'none');
+        syncBatteryStatus();
         if (enabled) {
           nativeBridge.updateCategories?.(
             categoriesRef.current.join(','),
@@ -504,14 +534,24 @@ export function useVideoNotifications(apiBaseUrl = '') {
             setPushChannelStatus('none');
           }
         }
+        syncBatteryStatus();
+      };
+      const handleVisibilityOrFocus = () => {
+        if (document.visibilityState === 'visible') {
+          syncNative();
+        }
       };
       window.addEventListener('gracaplay-native-notif-permission', handlePermEvent);
+      window.addEventListener('focus', handleVisibilityOrFocus);
+      document.addEventListener('visibilitychange', handleVisibilityOrFocus);
       return () => {
         window.removeEventListener('gracaplay-native-notif-permission', handlePermEvent);
+        window.removeEventListener('focus', handleVisibilityOrFocus);
+        document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       };
     }
 
-    if (!isSupported) return;
+    if (isNativeApp || !isSupported) return;
     let active = true;
 
     const syncExisting = async () => {
@@ -1047,6 +1087,10 @@ export function useVideoNotifications(apiBaseUrl = '') {
     nativeBridge?.openNotificationSettings?.();
   }, [nativeBridge]);
 
+  const requestBatteryExemption = useCallback(() => {
+    nativeBridge?.requestIgnoreBatteryOptimizations?.();
+  }, [nativeBridge]);
+
   return {
     isSupported,
     supportMode,
@@ -1058,6 +1102,7 @@ export function useVideoNotifications(apiBaseUrl = '') {
     permission,
     isSubscribed,
     isBusy,
+    isBatteryOptimized,
     categories,
     statusMessage,
     errorMessage,
@@ -1066,6 +1111,9 @@ export function useVideoNotifications(apiBaseUrl = '') {
     toggleCategory,
     sendTestNotification,
     openSystemSettings: nativeBridge?.openNotificationSettings ? openSystemSettings : undefined,
+    requestBatteryExemption: nativeBridge?.requestIgnoreBatteryOptimizations
+      ? requestBatteryExemption
+      : undefined,
     clearFeedback: useCallback(() => {
       setStatusMessage(null);
       setErrorMessage(null);

@@ -3959,6 +3959,8 @@ export function App() {
                 onToggleCategory={(cat) => videoNotifications.toggleCategory(cat)}
                 onSendTest={() => videoNotifications.sendTestNotification()}
                 onOpenSystemSettings={videoNotifications.openSystemSettings}
+                isBatteryOptimized={videoNotifications.isBatteryOptimized}
+                onRequestBatteryExemption={videoNotifications.requestBatteryExemption}
               />
             )}
           </Suspense>
