@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gzip } from 'node:zlib';
 import {
   fetchLatestNewVideoCandidates,
   getCuratedChristianShorts,
@@ -89,6 +90,32 @@ async function startServer() {
     if (req.method === 'OPTIONS') {
       res.status(204).end();
       return;
+    }
+
+    if (
+      req.path.startsWith('/api') &&
+      /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''))
+    ) {
+      const originalJson = res.json.bind(res);
+      res.json = ((body: unknown) => {
+        const jsonText = JSON.stringify(body);
+        if (jsonText.length < 1024 || res.headersSent) {
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          return res.send(jsonText);
+        }
+        const buf = Buffer.from(jsonText, 'utf8');
+        gzip(buf, { level: 6 }, (err, compressed) => {
+          if (err || res.headersSent) {
+            return originalJson(body);
+          }
+          res.setHeader('Content-Encoding', 'gzip');
+          res.setHeader('Vary', 'Accept-Encoding');
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Content-Length', String(compressed.length));
+          res.send(compressed);
+        });
+        return res;
+      }) as typeof res.json;
     }
     next();
   });

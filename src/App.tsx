@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -9,10 +9,8 @@ import {
   X,
 } from 'lucide-react';
 import { CrossSpinner } from './components/CrossSpinner';
-import { NotificationSettingsModal } from './components/NotificationSettingsModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { SearchBoxWithSuggestions } from './components/SearchBoxWithSuggestions';
-import { ShareModal } from './components/ShareModal';
 import { ShortsFeedStage } from './components/ShortsFeedStage';
 import { ShortsSidebar } from './components/ShortsSidebar';
 import { TopBar } from './components/TopBar';
@@ -27,6 +25,18 @@ const RightQueuePanel = lazy(() =>
 const SearchResultsView = lazy(() =>
   import('./components/SearchResultsView').then((mod) => ({
     default: mod.SearchResultsView,
+  }))
+);
+
+const ShareModal = lazy(() =>
+  import('./components/ShareModal').then((mod) => ({
+    default: mod.ShareModal,
+  }))
+);
+
+const NotificationSettingsModal = lazy(() =>
+  import('./components/NotificationSettingsModal').then((mod) => ({
+    default: mod.NotificationSettingsModal,
   }))
 );
 import { loadYouTubeIframeApi } from './utils/youtubePlayerApi';
@@ -779,7 +789,6 @@ export function App() {
   const [notifModalOpen, setNotifModalOpen] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const videoNotifications = useVideoNotifications(API_BASE_URL);
-  const [isEmptyDragging, setIsEmptyDragging] = useState(false);
   const [exitConfirmVisible, setExitConfirmVisible] = useState(false);
   const [viewportOrientation, setViewportOrientation] = useState(() =>
     getViewportOrientationState()
@@ -805,7 +814,7 @@ export function App() {
   );
   const isCatalogFetchInFlightRef = useRef<boolean>(false);
   const bootedFromInstantReserveRef = useRef<boolean>(initialBootState.usedUnseenReserve);
-  const [playbackSettledVideoId, setPlaybackSettledVideoId] = useState<string | null>(null);
+  const playbackSettledVideoIdRef = useRef<string | null>(null);
   const [prefetchedMetadataById, setPrefetchedMetadataById] = useState<
     Record<string, PrefetchedYouTubeVideoMetadata>
   >({});
@@ -818,7 +827,10 @@ export function App() {
   const emptyDragOffsetRef = useRef<number>(0);
   const emptyDragRafRef = useRef<number | null>(null);
   const emptyIsDraggingRef = useRef<boolean>(false);
+  const mobileFilterStripRef = useRef<HTMLDivElement | null>(null);
   const mobileFilterTabRefs = useRef<Partial<Record<ShortCategory, HTMLButtonElement | null>>>({});
+  const mobileFilterIndicatorRef = useRef<HTMLSpanElement | null>(null);
+  const hasMeasuredMobileTabRef = useRef<boolean>(false);
   const exitConfirmDeadlineRef = useRef<number>(0);
   const exitConfirmTimerRef = useRef<number | null>(null);
   const allowBrowserExitRef = useRef<boolean>(false);
@@ -831,6 +843,7 @@ export function App() {
   const lastSessionTopRef = useRef<string[]>(readStoredIdList(LAST_SESSION_TOP_KEY));
   const savedShortsByIdRef = useRef<Record<string, ChristianShort>>(savedShortsById);
   const allShortsRef = useRef<ChristianShort[]>(allShorts);
+  const remoteSearchShortsRef = useRef<ChristianShort[] | null>(remoteSearchShorts);
   const visibleShortsRef = useRef<ChristianShort[]>([]);
   const activeIndexRef = useRef<number>(activeIndex);
   const activeCategoryRef = useRef<ShortCategory>(activeCategory);
@@ -852,6 +865,7 @@ export function App() {
   activeCategoryRef.current = activeCategory;
   hasMoreByCategoryRef.current = hasMoreByCategory;
   savedShortsByIdRef.current = savedShortsById;
+  remoteSearchShortsRef.current = remoteSearchShorts;
 
   useEffect(() => {
     allShortsRef.current = allShorts;
@@ -887,6 +901,7 @@ export function App() {
       const img = new Image();
       img.referrerPolicy = 'no-referrer';
       img.src = existingItem.thumbnailUrl;
+      img.decode?.().catch(() => {});
     }
 
     (async () => {
@@ -947,14 +962,16 @@ export function App() {
         prefetchCacheRef.current.set(videoId, entry);
 
         if (durationSeconds && durationSeconds > 0 && !existingItem?.durationSeconds) {
-          setPrefetchedMetadataById((prev) => {
-            if (prev[videoId]?.durationSeconds === durationSeconds) {
-              return prev;
-            }
-            return {
-              ...prev,
-              [videoId]: entry,
-            };
+          startTransition(() => {
+            setPrefetchedMetadataById((prev) => {
+              if (prev[videoId]?.durationSeconds === durationSeconds) {
+                return prev;
+              }
+              return {
+                ...prev,
+                [videoId]: entry,
+              };
+            });
           });
         }
       } finally {
@@ -1444,31 +1461,33 @@ export function App() {
           seenTitleKeysSetRef.current
         );
         allShortsRef.current = merged;
-        setAllShorts(merged);
-        if (activeShort) {
-          const curCat = activeCategoryRef.current;
-          const nextVis =
-            curCat === 'all'
-              ? merged.filter((i) => i.category !== 'feliz7play' || i.id === pinnedVideoIdRef.current)
-              : curCat === 'salvos'
-              ? currentVisible
-              : merged.filter((i) => i.category === curCat);
-          const resolvedActiveIdx = nextVis.findIndex((i) => i.id === activeShort.id);
-          if (resolvedActiveIdx >= 0) {
-            setActiveIndex(resolvedActiveIdx);
+        startTransition(() => {
+          setAllShorts(merged);
+          if (activeShort) {
+            const curCat = activeCategoryRef.current;
+            const nextVis =
+              curCat === 'all'
+                ? merged.filter((i) => i.category !== 'feliz7play' || i.id === pinnedVideoIdRef.current)
+                : curCat === 'salvos'
+                ? currentVisible
+                : merged.filter((i) => i.category === curCat);
+            const resolvedActiveIdx = nextVis.findIndex((i) => i.id === activeShort.id);
+            if (resolvedActiveIdx >= 0) {
+              setActiveIndex(resolvedActiveIdx);
+            }
           }
-        }
-        setSourceMode(data.sourceMode);
-        setApiKeyConfigured(data.apiKeyConfigured);
-        categoryCursorsRef.current = {
-          ...categoryCursorsRef.current,
-          all: data.nextCursor ?? null,
-        };
-        const canPaginate = data.hasMore ?? true;
-        setHasMoreByCategory((prev) => ({
-          ...prev,
-          all: canPaginate,
-        }));
+          setSourceMode(data.sourceMode);
+          setApiKeyConfigured(data.apiKeyConfigured);
+          categoryCursorsRef.current = {
+            ...categoryCursorsRef.current,
+            all: data.nextCursor ?? null,
+          };
+          const canPaginate = data.hasMore ?? true;
+          setHasMoreByCategory((prev) => ({
+            ...prev,
+            all: canPaginate,
+          }));
+        });
         return;
       }
 
@@ -2036,9 +2055,10 @@ export function App() {
     }
 
     const trimmedQuery = submittedSearchQuery.trim();
+    const currentRemoteSearch = remoteSearchShortsRef.current;
     const isLiveSearch =
       trimmedQuery.length >= 2 &&
-      remoteSearchShorts !== null &&
+      currentRemoteSearch !== null &&
       remoteSearchQueryRef.current === trimmedQuery;
     const categoryHasMore = hasMoreByCategory[activeCategory] ?? true;
     if (isLiveSearch && (!searchHasMore || !searchCursor)) {
@@ -2062,7 +2082,7 @@ export function App() {
           ...seenIdsRef.current.slice(0, 14000),
           ...(isLiveSearch ? [] : lastSessionTopRef.current.slice(0, MAX_SURFACED_TOP_IDS)),
           ...(isLiveSearch
-            ? (remoteSearchShorts ?? []).map((i) => i.id)
+            ? (currentRemoteSearch ?? []).map((i) => i.id)
             : allShortsRef.current.map((i) => i.id)),
         ])
       ).slice(0, 16000);
@@ -2142,7 +2162,7 @@ export function App() {
       if (isLiveSearch) {
         const seenIdSet = seenIdsSetRef.current;
         const seenTitleSet = seenTitleKeysSetRef.current;
-        const existing = new Set((remoteSearchShorts ?? []).map((i) => i.id));
+        const existing = new Set((remoteSearchShortsRef.current ?? []).map((i) => i.id));
         const unseenIncoming = data.items.filter(
           (i) =>
             !existing.has(i.id) &&
@@ -2181,82 +2201,90 @@ export function App() {
         const currentVisible = visibleShortsRef.current;
         const currentIdx = activeIndexRef.current;
         const activeId = currentVisible[currentIdx]?.id;
-        setAllShorts((prev) => {
-          const existing = new Set(prev.map((i) => i.id));
-          const activeItem = activeId ? prev.find((i) => i.id === activeId) : undefined;
-          const pinnedItem = pinnedVideoIdRef.current
-            ? prev.find((i) => i.id === pinnedVideoIdRef.current) ?? pinnedVideoItemRef.current
-            : undefined;
-          const headList: ChristianShort[] = [];
-          if (pinnedItem) headList.push(pinnedItem);
-          if (activeItem && activeItem.id !== pinnedItem?.id) headList.push(activeItem);
-          const anchorIdx = activeId ? prev.findIndex((i) => i.id === activeId) : -1;
-          // In specific category views, keep unseen items from other categories before anchorIdx intact
-          const tail =
-            anchorIdx >= 0
-              ? activeCategory === 'all'
-                ? prev.slice(anchorIdx + 1)
-                : [
-                    ...prev.slice(anchorIdx + 1),
-                    ...prev.slice(0, anchorIdx).filter((i) => i.category !== activeCategory),
-                  ]
-              : prev;
+        const applyBatchAppend = () => {
+          setAllShorts((prev) => {
+            const existing = new Set(prev.map((i) => i.id));
+            const activeItem = activeId ? prev.find((i) => i.id === activeId) : undefined;
+            const pinnedItem = pinnedVideoIdRef.current
+              ? prev.find((i) => i.id === pinnedVideoIdRef.current) ?? pinnedVideoItemRef.current
+              : undefined;
+            const headList: ChristianShort[] = [];
+            if (pinnedItem) headList.push(pinnedItem);
+            if (activeItem && activeItem.id !== pinnedItem?.id) headList.push(activeItem);
+            const anchorIdx = activeId ? prev.findIndex((i) => i.id === activeId) : -1;
+            // In specific category views, keep unseen items from other categories before anchorIdx intact
+            const tail =
+              anchorIdx >= 0
+                ? activeCategory === 'all'
+                  ? prev.slice(anchorIdx + 1)
+                  : [
+                      ...prev.slice(anchorIdx + 1),
+                      ...prev.slice(0, anchorIdx).filter((i) => i.category !== activeCategory),
+                    ]
+                : prev;
 
-          const headIds = new Set(headList.map((i) => i.id));
-          const headTitles = new Set(
-            headList.flatMap((i) => getItemTitleKeys(i.title, i.category))
-          );
+            const headIds = new Set(headList.map((i) => i.id));
+            const headTitles = new Set(
+              headList.flatMap((i) => getItemTitleKeys(i.title, i.category))
+            );
 
-          const filteredIncoming = playableIncoming.filter(
-            (i) =>
-              !existing.has(i.id) &&
-              !headIds.has(i.id) &&
-              !isItemRetired(i, seenSet, surfacedSet, seenTitleSet) &&
-              !getItemTitleKeys(i.title, i.category).some((k) => headTitles.has(k))
-          );
-          const filteredTail = tail.filter(
-            (i) =>
-              isCurrentDayPlayableItem(i) &&
-              !headIds.has(i.id) &&
-              !isItemRetired(i, seenSet, surfacedSet, seenTitleSet) &&
-              !getItemTitleKeys(i.title, i.category).some((k) => headTitles.has(k))
-          );
+            const filteredIncoming = playableIncoming.filter(
+              (i) =>
+                !existing.has(i.id) &&
+                !headIds.has(i.id) &&
+                !isItemRetired(i, seenSet, surfacedSet, seenTitleSet) &&
+                !getItemTitleKeys(i.title, i.category).some((k) => headTitles.has(k))
+            );
+            const filteredTail = tail.filter(
+              (i) =>
+                isCurrentDayPlayableItem(i) &&
+                !headIds.has(i.id) &&
+                !isItemRetired(i, seenSet, surfacedSet, seenTitleSet) &&
+                !getItemTitleKeys(i.title, i.category).some((k) => headTitles.has(k))
+            );
 
-          const tailUnseenCombined = filterFreshUnseenItems(
-            [...filteredIncoming, ...filteredTail],
-            seenIdsRef.current,
-            surfacedListForFilter,
-            seenTitleKeysRef.current
-          );
-          const nextAll = [
-            ...headList,
-            ...buildFreshnessTieredFeed(tailUnseenCombined, true),
-          ];
-          allShortsRef.current = nextAll;
-          writeCachedFeedSnapshot(
-            nextAll,
-            seenIdsSetRef.current,
-            new Set(lastSessionTopRef.current),
-            seenTitleKeysSetRef.current
-          );
-          return nextAll;
-        });
-        categoryCursorsRef.current[activeCategory] = data.nextCursor ?? null;
-        const nextHasMore =
-          activeCategory === 'escola_sabatina' &&
-          freshCount === 0 &&
-          emptyRetryCountRef.current >= 2
-            ? false
-            : Boolean(data.hasMore);
-        setHasMoreByCategory((prev) => ({
-          ...prev,
-          [activeCategory]: nextHasMore,
-        }));
-        if (freshCount === 0 && nextHasMore && emptyRetryCountRef.current < 4) {
-          emptyRetryCountRef.current += 1;
-          setPaginationRetryTick((t) => t + 1);
+            const tailUnseenCombined = filterFreshUnseenItems(
+              [...filteredIncoming, ...filteredTail],
+              seenIdsRef.current,
+              surfacedListForFilter,
+              seenTitleKeysRef.current
+            );
+            const nextAll = [
+              ...headList,
+              ...buildFreshnessTieredFeed(tailUnseenCombined, true),
+            ];
+            allShortsRef.current = nextAll;
+            writeCachedFeedSnapshot(
+              nextAll,
+              seenIdsSetRef.current,
+              new Set(lastSessionTopRef.current),
+              seenTitleKeysSetRef.current
+            );
+            return nextAll;
+          });
+          categoryCursorsRef.current[activeCategory] = data.nextCursor ?? null;
+          const nextHasMore =
+            activeCategory === 'escola_sabatina' &&
+            freshCount === 0 &&
+            emptyRetryCountRef.current >= 2
+              ? false
+              : Boolean(data.hasMore);
+          setHasMoreByCategory((prev) => ({
+            ...prev,
+            [activeCategory]: nextHasMore,
+          }));
+          if (freshCount === 0 && nextHasMore && emptyRetryCountRef.current < 4) {
+            emptyRetryCountRef.current += 1;
+            setPaginationRetryTick((t) => t + 1);
+          } else {
+            emptyRetryCountRef.current = 0;
+          }
+        };
+
+        if (currentVisible.length > 0) {
+          startTransition(applyBatchAppend);
         } else {
-          emptyRetryCountRef.current = 0;
+          applyBatchAppend();
         }
       }
     } catch {
@@ -2269,12 +2297,11 @@ export function App() {
     loading,
     isRefreshing,
     activeCategory,
-    trimmedSubmittedSearch,
-    remoteSearchShorts,
+    submittedSearchQuery,
     searchHasMore,
     searchCursor,
     hasMoreByCategory,
-    allShorts,
+    rememberCompliantItems,
   ]);
 
   const unseenStockSummary = useMemo(() => {
@@ -2429,26 +2456,28 @@ export function App() {
             seenTitleKeysRef.current
           );
           if (freshUnseen.length === 0) return;
-          setAllShorts((prev) => {
-            const existingIds = new Set(prev.map((i) => i.id));
-            const existingTitles = new Set(
-              prev.flatMap((i) => getItemTitleKeys(i.title, i.category))
-            );
-            const additions = freshUnseen.filter(
-              (item) =>
-                !existingIds.has(item.id) &&
-                !getItemTitleKeys(item.title, item.category).some((k) => existingTitles.has(k))
-            );
-            if (additions.length === 0) return prev;
-            const next = [...prev, ...additions];
-            allShortsRef.current = next;
-            writeCachedFeedSnapshot(
-              next,
-              seenIdsSetRef.current,
-              new Set(lastSessionTopRef.current),
-              seenTitleKeysSetRef.current
-            );
-            return next;
+          startTransition(() => {
+            setAllShorts((prev) => {
+              const existingIds = new Set(prev.map((i) => i.id));
+              const existingTitles = new Set(
+                prev.flatMap((i) => getItemTitleKeys(i.title, i.category))
+              );
+              const additions = freshUnseen.filter(
+                (item) =>
+                  !existingIds.has(item.id) &&
+                  !getItemTitleKeys(item.title, item.category).some((k) => existingTitles.has(k))
+              );
+              if (additions.length === 0) return prev;
+              const next = [...prev, ...additions];
+              allShortsRef.current = next;
+              writeCachedFeedSnapshot(
+                next,
+                seenIdsSetRef.current,
+                new Set(lastSessionTopRef.current),
+                seenTitleKeysSetRef.current
+              );
+              return next;
+            });
           });
         })
         .catch(() => {})
@@ -2531,20 +2560,57 @@ export function App() {
     [categoryNavigation.prevItem, categoryNavigation.nextItem, handleSelectCategory]
   );
 
-  useEffect(() => {
-    const tabEl = mobileFilterTabRefs.current[activeCategory];
-    if (!tabEl) return;
-    const rafId = window.requestAnimationFrame(() => {
-      tabEl.scrollIntoView({
-        behavior: 'smooth',
-        inline: 'center',
-        block: 'nearest',
+  const syncMobileFilterIndicator = useCallback((animate: boolean) => {
+    const indicatorEl = mobileFilterIndicatorRef.current;
+    const activeTab = mobileFilterTabRefs.current[activeCategory];
+    if (!indicatorEl) return;
+    if (!activeTab) {
+      indicatorEl.style.opacity = '0';
+      return;
+    }
+    const left = activeTab.offsetLeft + 8;
+    const width = Math.max(8, activeTab.offsetWidth - 16);
+    if (!animate || !hasMeasuredMobileTabRef.current) {
+      indicatorEl.style.transition = 'none';
+    } else {
+      indicatorEl.style.transition =
+        'transform 190ms cubic-bezier(0.22, 1, 0.36, 1), opacity 130ms ease';
+    }
+    indicatorEl.style.opacity = '1';
+    indicatorEl.style.transform = `translate3d(${left}px, 0, 0) scaleX(${width})`;
+    if (!hasMeasuredMobileTabRef.current) {
+      hasMeasuredMobileTabRef.current = true;
+      window.requestAnimationFrame(() => {
+        if (mobileFilterIndicatorRef.current) {
+          mobileFilterIndicatorRef.current.style.transition =
+            'transform 190ms cubic-bezier(0.22, 1, 0.36, 1), opacity 130ms ease';
+        }
       });
-    });
-    return () => window.cancelAnimationFrame(rafId);
+    }
   }, [activeCategory]);
 
-  // Pre-warm the #1 cover image of adjacent categories so switching tabs or swiping sideways reveals instantly
+  useLayoutEffect(() => {
+    syncMobileFilterIndicator(true);
+    const stripEl = mobileFilterStripRef.current;
+    const tabEl = mobileFilterTabRefs.current[activeCategory];
+    if (!stripEl || !tabEl) return;
+    const rafId = window.requestAnimationFrame(() => {
+      const targetLeft = Math.max(
+        0,
+        tabEl.offsetLeft - (stripEl.clientWidth - tabEl.offsetWidth) / 2
+      );
+      stripEl.scrollTo({ left: targetLeft, behavior: 'smooth' });
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [activeCategory, syncMobileFilterIndicator]);
+
+  useLayoutEffect(() => {
+    const onResize = () => syncMobileFilterIndicator(false);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [syncMobileFilterIndicator]);
+
+  // Pre-warm and decode the #1 cover image of adjacent categories so switching tabs or swiping sideways reveals instantly
   useEffect(() => {
     if (loading || trimmedSubmittedSearch.length >= 2 || typeof Image === 'undefined') return;
     const timer = window.setTimeout(() => {
@@ -2563,8 +2629,9 @@ export function App() {
         const img = new Image();
         img.referrerPolicy = 'no-referrer';
         img.src = item.thumbnailUrl;
+        img.decode?.().catch(() => {});
       }
-    }, 900);
+    }, 600);
     return () => window.clearTimeout(timer);
   }, [
     loading,
@@ -2687,10 +2754,13 @@ export function App() {
     setAudioUnlocked(true);
   }, []);
 
+  const activeVisibleShortId = visibleShorts[activeIndex]?.id ?? '';
+
   // Track every reproduced video immediately when landed on, and automatically exclude
   // previously reproduced videos from the active catalog once scrolled past without jarring jumps.
   useEffect(() => {
-    const activeShort = visibleShorts[activeIndex];
+    const currentVisible = visibleShortsRef.current;
+    const activeShort = currentVisible[activeIndex];
     const previousShort = prevActiveShortRef.current;
     if (previousShort && previousShort.id !== activeShort?.id) {
       markShortSeen(previousShort.id, previousShort.title, previousShort.category);
@@ -2700,13 +2770,13 @@ export function App() {
 
     markShortSeen(activeShort.id, activeShort.title, activeShort.category);
 
-    // After the 360ms slide transition settles, immediately remove all watched items earlier
+    // After the slide transition settles, immediately remove all watched items earlier
     // in the queue so previously seen videos never reappear when swiping or switching feeds.
     let pruneTimer: number | null = null;
     if (activeIndex >= 1 && activeCategory !== 'salvos') {
       const keepActiveId = activeShort.id;
       const dropIds = new Set(
-        visibleShorts
+        currentVisible
           .slice(0, activeIndex)
           .filter((item) => item.id !== pinnedVideoIdRef.current && item.id !== keepActiveId)
           .map((item) => item.id)
@@ -2756,7 +2826,7 @@ export function App() {
             const resolved = currentList.findIndex((i) => i.id === keepActiveId);
             return resolved >= 0 ? resolved : Math.max(0, Math.min(cur, currentList.length - 1));
           });
-        }, 420);
+        }, 360);
       }
     }
 
@@ -2790,10 +2860,10 @@ export function App() {
   }, [
     activeCategory,
     activeIndex,
+    activeVisibleShortId,
     markShortSeen,
     markShortsSeenBatch,
     trimmedSubmittedSearch,
-    visibleShorts,
   ]);
 
   const handleRefreshFeed = useCallback(() => {
@@ -3164,7 +3234,7 @@ export function App() {
   ]);
 
   const handleVideoPlaybackStarted = useCallback((videoId: string) => {
-    setPlaybackSettledVideoId(videoId);
+    playbackSettledVideoIdRef.current = videoId;
   }, []);
 
   const handlePrefetchShort = useCallback(
@@ -3192,9 +3262,10 @@ export function App() {
             const img = new Image();
             img.referrerPolicy = 'no-referrer';
             img.src = candidate.thumbnailUrl;
+            img.decode?.().catch(() => {});
           }
         }
-      }, 220);
+      }, 180);
       return () => window.clearTimeout(imgWarmTimer);
     }
 
@@ -3204,8 +3275,10 @@ export function App() {
     const targetId = nextItem && nextItem.id !== currentItem?.id ? nextItem.id : currentItem?.id;
     if (!targetId) return;
 
-    const isCurrentPlaying = Boolean(currentItem?.id && playbackSettledVideoId === currentItem.id);
-    const delayMs = isCurrentPlaying ? 1200 : 2200;
+    const isCurrentPlaying = Boolean(
+      currentItem?.id && playbackSettledVideoIdRef.current === currentItem.id
+    );
+    const delayMs = isCurrentPlaying ? 900 : 1600;
     const timer = window.setTimeout(() => {
       prefetchYouTubeVideoMetadata(targetId);
     }, delayMs);
@@ -3215,15 +3288,15 @@ export function App() {
     showingSearchResults,
     visibleShorts,
     activeIndex,
-    playbackSettledVideoId,
     prefetchYouTubeVideoMetadata,
   ]);
 
   useLayoutEffect(() => {
     if (!emptyIsDraggingRef.current && emptyTrackRef.current) {
+      emptyTrackRef.current.style.transition = '';
       emptyTrackRef.current.style.transform = 'translate3d(0px, 0, 0)';
     }
-  }, [isEmptyDragging, stageShowsEmptyContainer, activeCategory]);
+  }, [stageShowsEmptyContainer, activeCategory]);
 
   // Allow horizontal category swipe/wheel/mouse-drag even when the active category has 0 videos (e.g. empty "Salvos")
   useEffect(() => {
@@ -3231,7 +3304,9 @@ export function App() {
     if (!el || !stageShowsEmptyContainer || showingSearchResults || isNativePipMode) {
       emptyIsDraggingRef.current = false;
       emptyDragOffsetRef.current = 0;
-      setIsEmptyDragging(false);
+      if (emptyTrackRef.current) {
+        emptyTrackRef.current.style.transition = '';
+      }
       return;
     }
 
@@ -3299,7 +3374,9 @@ export function App() {
       rawDeltaX = 0;
       emptyDragOffsetRef.current = 0;
       emptyIsDraggingRef.current = true;
-      setIsEmptyDragging(true);
+      if (emptyTrackRef.current) {
+        emptyTrackRef.current.style.transition = 'none';
+      }
     };
 
     const onTouchMove = (e: TouchEvent) => {
@@ -3343,7 +3420,10 @@ export function App() {
       axis = 'pending';
       emptyIsDraggingRef.current = false;
       emptyDragOffsetRef.current = 0;
-      setIsEmptyDragging(false);
+      if (emptyTrackRef.current) {
+        emptyTrackRef.current.style.transition = '';
+        emptyTrackRef.current.style.transform = 'translate3d(0px, 0, 0)';
+      }
 
       if (!wasHorizontal) return;
       if (rawDeltaX <= -threshold || (vx < -0.32 && rawDeltaX < -22)) {
@@ -3383,7 +3463,9 @@ export function App() {
           if (Math.abs(dx) > Math.abs(dy) * 1.35) {
             mouseAxis = 'horizontal';
             emptyIsDraggingRef.current = true;
-            setIsEmptyDragging(true);
+            if (emptyTrackRef.current) {
+              emptyTrackRef.current.style.transition = 'none';
+            }
           } else {
             mouseAxis = 'ignored';
             return;
@@ -3414,7 +3496,10 @@ export function App() {
       if (!wasHorizontal) return;
       emptyIsDraggingRef.current = false;
       emptyDragOffsetRef.current = 0;
-      setIsEmptyDragging(false);
+      if (emptyTrackRef.current) {
+        emptyTrackRef.current.style.transition = '';
+        emptyTrackRef.current.style.transform = 'translate3d(0px, 0, 0)';
+      }
 
       if (rawDeltaX <= -threshold || (mouseVx < -0.35 && rawDeltaX < -24)) {
         handleStepCategory(1);
@@ -3559,7 +3644,10 @@ export function App() {
                 </button>
               </div>
             ) : (
-              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar scroll-smooth flex-1 min-w-0 h-full">
+              <div
+                ref={mobileFilterStripRef}
+                className="relative flex items-center gap-1 overflow-x-auto no-scrollbar scroll-smooth flex-1 min-w-0 h-full"
+              >
                 {MOBILE_FILTERS.map((cat) => {
                   const isActive = activeCategory === cat.id;
                   return (
@@ -3570,22 +3658,21 @@ export function App() {
                       }}
                       type="button"
                       onClick={() => handleSelectCategory(cat.id)}
-                      className={`relative h-full px-2.5 flex items-center text-xs bg-transparent whitespace-nowrap shrink-0 active:scale-95 transition-all cursor-pointer ${
+                      className={`relative h-full px-2.5 flex items-center text-xs bg-transparent whitespace-nowrap shrink-0 active:scale-95 transition-colors duration-150 cursor-pointer ${
                         isActive
                           ? 'text-white font-semibold'
                           : 'text-zinc-400 font-medium hover:text-zinc-100'
                       }`}
                     >
                       <span>{cat.label}</span>
-                      {isActive && (
-                        <span
-                          aria-hidden="true"
-                          className="absolute left-2 right-2 bottom-0 h-0.5 bg-white rounded-full"
-                        />
-                      )}
                     </button>
                   );
                 })}
+                <span
+                  ref={mobileFilterIndicatorRef}
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-0 bottom-0 h-0.5 w-px origin-left bg-white will-change-transform opacity-0"
+                />
               </div>
             )}
             {isCompactLandscape && (
@@ -3735,11 +3822,7 @@ export function App() {
                   >
                     <div
                       ref={emptyTrackRef}
-                      className={`w-full h-full will-change-transform ${
-                        isEmptyDragging
-                          ? 'transition-none'
-                          : 'transition-transform duration-[150ms] ease-[cubic-bezier(0.22,1,0.36,1)]'
-                      }`}
+                      className="w-full h-full will-change-transform transition-transform duration-[150ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
                     >
                       {loading ? (
                         <div className="w-full h-full flex flex-col items-center justify-center gap-3 text-zinc-300 px-6 text-center">
@@ -3846,34 +3929,39 @@ export function App() {
 
       {!isNativePipMode && (
         <>
-          <ShareModal
-            short={shareTarget}
-            isOpen={Boolean(shareTarget)}
-            onClose={handleCloseShareModal}
-          />
-
-          <NotificationSettingsModal
-            isOpen={notifModalOpen}
-            onClose={() => setNotifModalOpen(false)}
-            isSupported={videoNotifications.isSupported}
-            supportMode={videoNotifications.supportMode}
-            pushChannelStatus={videoNotifications.pushChannelStatus}
-            isStandalone={videoNotifications.isStandalone}
-            isNativeApp={videoNotifications.isNativeApp}
-            isEmbeddedIframe={videoNotifications.isEmbeddedIframe}
-            requiresIOSHomeScreen={videoNotifications.requiresIOSHomeScreen}
-            permission={videoNotifications.permission}
-            isSubscribed={videoNotifications.isSubscribed}
-            isBusy={videoNotifications.isBusy}
-            categories={videoNotifications.categories}
-            statusMessage={videoNotifications.statusMessage}
-            errorMessage={videoNotifications.errorMessage}
-            onEnable={() => videoNotifications.enableNotifications()}
-            onDisable={() => videoNotifications.disableNotifications()}
-            onToggleCategory={(cat) => videoNotifications.toggleCategory(cat)}
-            onSendTest={() => videoNotifications.sendTestNotification()}
-            onOpenSystemSettings={videoNotifications.openSystemSettings}
-          />
+          <Suspense fallback={null}>
+            {shareTarget && (
+              <ShareModal
+                short={shareTarget}
+                isOpen={Boolean(shareTarget)}
+                onClose={handleCloseShareModal}
+              />
+            )}
+            {notifModalOpen && (
+              <NotificationSettingsModal
+                isOpen={notifModalOpen}
+                onClose={() => setNotifModalOpen(false)}
+                isSupported={videoNotifications.isSupported}
+                supportMode={videoNotifications.supportMode}
+                pushChannelStatus={videoNotifications.pushChannelStatus}
+                isStandalone={videoNotifications.isStandalone}
+                isNativeApp={videoNotifications.isNativeApp}
+                isEmbeddedIframe={videoNotifications.isEmbeddedIframe}
+                requiresIOSHomeScreen={videoNotifications.requiresIOSHomeScreen}
+                permission={videoNotifications.permission}
+                isSubscribed={videoNotifications.isSubscribed}
+                isBusy={videoNotifications.isBusy}
+                categories={videoNotifications.categories}
+                statusMessage={videoNotifications.statusMessage}
+                errorMessage={videoNotifications.errorMessage}
+                onEnable={() => videoNotifications.enableNotifications()}
+                onDisable={() => videoNotifications.disableNotifications()}
+                onToggleCategory={(cat) => videoNotifications.toggleCategory(cat)}
+                onSendTest={() => videoNotifications.sendTestNotification()}
+                onOpenSystemSettings={videoNotifications.openSystemSettings}
+              />
+            )}
+          </Suspense>
 
           {exitConfirmVisible && (
             <div

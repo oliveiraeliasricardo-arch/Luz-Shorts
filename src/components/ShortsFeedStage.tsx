@@ -98,9 +98,9 @@ const PlaybackProgressBar: React.FC<PlaybackProgressBarProps> = React.memo(({
   clockHandleRef,
 }) => {
   const [duration, setDuration] = useState(fallbackDuration > 0 ? fallbackDuration : 0);
-  const [scrubSeconds, setScrubSeconds] = useState<number | null>(null);
 
   const trackRef = useRef<HTMLDivElement | null>(null);
+  const trackLineRef = useRef<HTMLDivElement | null>(null);
   const timeLabelRef = useRef<HTMLSpanElement | null>(null);
   const durationLabelRef = useRef<HTMLSpanElement | null>(null);
   const fillBarRef = useRef<HTMLDivElement | null>(null);
@@ -142,12 +142,27 @@ const PlaybackProgressBar: React.FC<PlaybackProgressBarProps> = React.memo(({
     }
   }, []);
 
+  const setScrubbingVisualState = useCallback((active: boolean) => {
+    if (trackLineRef.current) {
+      trackLineRef.current.style.height = active ? '8px' : '';
+    }
+    if (fillBarRef.current) {
+      fillBarRef.current.style.transition = active ? 'none' : '';
+    }
+    if (thumbRef.current) {
+      thumbRef.current.style.transition = active ? 'transform 100ms ease' : '';
+      thumbRef.current.style.transform = active
+        ? 'translate(-50%, -50%) scale(1.15)'
+        : '';
+    }
+  }, []);
+
   useEffect(() => {
     clockHandleRef.current = {
       reset: (nextFallbackDuration = 0) => {
         isScrubbingRef.current = false;
         seekGraceRef.current = null;
-        setScrubSeconds(null);
+        setScrubbingVisualState(false);
         const nextDur = nextFallbackDuration > 0 ? nextFallbackDuration : 0;
         durationRef.current = nextDur;
         setDuration(nextDur);
@@ -187,12 +202,12 @@ const PlaybackProgressBar: React.FC<PlaybackProgressBarProps> = React.memo(({
     return () => {
       clockHandleRef.current = null;
     };
-  }, [applyVisualProgressToDom, clockHandleRef]);
+  }, [applyVisualProgressToDom, clockHandleRef, setScrubbingVisualState]);
 
   useEffect(() => {
     isScrubbingRef.current = false;
     seekGraceRef.current = null;
-    setScrubSeconds(null);
+    setScrubbingVisualState(false);
     const nextDur = fallbackDuration > 0 ? fallbackDuration : 0;
     durationRef.current = nextDur;
     setDuration(nextDur);
@@ -314,17 +329,16 @@ const PlaybackProgressBar: React.FC<PlaybackProgressBarProps> = React.memo(({
     }
     onAudioUnlockedRef.current();
     isScrubbingRef.current = true;
+    setScrubbingVisualState(true);
     const nextSec = computeSecondsFromClientX(e.clientX);
-    currentTimeRef.current = nextSec;
-    setScrubSeconds(nextSec);
+    applyVisualProgressToDom(nextSec, durationRef.current);
   };
 
   const handleTrackPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
     if (!isScrubbingRef.current) return;
     const nextSec = computeSecondsFromClientX(e.clientX);
-    currentTimeRef.current = nextSec;
-    setScrubSeconds(nextSec);
+    applyVisualProgressToDom(nextSec, durationRef.current);
   };
 
   const handleTrackPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -339,19 +353,19 @@ const PlaybackProgressBar: React.FC<PlaybackProgressBarProps> = React.memo(({
     }
     const finalSeconds = computeSecondsFromClientX(e.clientX);
     isScrubbingRef.current = false;
-    setScrubSeconds(null);
+    setScrubbingVisualState(false);
     seekToSeconds(finalSeconds);
   };
 
   const handleTrackPointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
     isScrubbingRef.current = false;
-    setScrubSeconds(null);
+    setScrubbingVisualState(false);
   };
 
   const handleTrackKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (durationRef.current <= 0 || hasError) return;
-    const current = scrubSeconds ?? currentTimeRef.current;
+    const current = currentTimeRef.current;
     if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
       e.preventDefault();
       e.stopPropagation();
@@ -373,10 +387,9 @@ const PlaybackProgressBar: React.FC<PlaybackProgressBarProps> = React.memo(({
 
   if (!visible) return null;
 
-  const isScrubbing = scrubSeconds !== null;
   const displayedTime =
     effectiveDuration > 0
-      ? Math.max(0, Math.min(effectiveDuration, scrubSeconds ?? currentTimeRef.current))
+      ? Math.max(0, Math.min(effectiveDuration, currentTimeRef.current))
       : 0;
   const progressPercent =
     effectiveDuration > 0
@@ -460,25 +473,18 @@ const PlaybackProgressBar: React.FC<PlaybackProgressBarProps> = React.memo(({
         }`}
       >
         <div
-          className={`relative w-full bg-white/25 rounded-full transition-[height] duration-100 ${
-            isScrubbing ? 'h-2' : 'h-1 group-hover:h-1.5'
-          }`}
+          ref={trackLineRef}
+          className="relative w-full bg-white/25 rounded-full h-1 group-hover:h-1.5 transition-[height] duration-100"
         >
           <div
             ref={fillBarRef}
-            className={`absolute inset-y-0 left-0 bg-white rounded-full pointer-events-none ${
-              isScrubbing ? 'transition-none' : 'transition-[width] duration-250 ease-linear'
-            }`}
+            className="absolute inset-y-0 left-0 bg-white rounded-full pointer-events-none transition-[width] duration-250 ease-linear"
             style={{ width: `${progressPercent}%` }}
           />
           <div
             ref={thumbRef}
             aria-hidden="true"
-            className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white shadow-[0_0_8px_rgba(0,0,0,0.8)] pointer-events-none ${
-              isScrubbing
-                ? 'scale-110 transition-transform duration-100'
-                : 'scale-90 group-hover:scale-105 transition-[left,transform] duration-250 ease-linear'
-            }`}
+            className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white shadow-[0_0_8px_rgba(0,0,0,0.8)] pointer-events-none scale-90 group-hover:scale-105 transition-[left,transform] duration-250 ease-linear"
             style={{ left: `${progressPercent}%` }}
           />
         </div>
@@ -1715,19 +1721,22 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       return;
     }
 
+    // Pre-decode adjacent posters early so finger drags never hit image decode lag
+    const imgWarmTimer = window.setTimeout(() => {
+      if (isDraggingRef.current || typeof Image === 'undefined' || items.length <= 1) return;
+      const candidates = [items[activeIndex + 1], items[activeIndex + 2], items[activeIndex - 1]];
+      for (const candidate of candidates) {
+        if (!candidate?.thumbnailUrl) continue;
+        const img = new Image();
+        img.referrerPolicy = 'no-referrer';
+        img.src = candidate.thumbnailUrl;
+        img.decode?.().catch(() => {});
+      }
+    }, 120);
+
     prewarmTimerRef.current = window.setTimeout(() => {
       prewarmTimerRef.current = null;
       if (isDraggingRef.current) return;
-
-      if (typeof Image !== 'undefined' && items.length > 1) {
-        const candidates = [items[activeIndex + 1], items[activeIndex + 2], items[activeIndex - 1]];
-        for (const candidate of candidates) {
-          if (!candidate?.thumbnailUrl) continue;
-          const img = new Image();
-          img.referrerPolicy = 'no-referrer';
-          img.src = candidate.thumbnailUrl;
-        }
-      }
 
       if (
         !nextPrewarmVideoId ||
@@ -1771,9 +1780,10 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       } catch {
         // Ignore transient standby cue errors
       }
-    }, 1700);
+    }, 550);
 
     return () => {
+      window.clearTimeout(imgWarmTimer);
       if (prewarmTimerRef.current) {
         window.clearTimeout(prewarmTimerRef.current);
         prewarmTimerRef.current = null;
@@ -2859,46 +2869,37 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         </div>
       )}
 
-      {/* TikTok-style GPU-Accelerated Vertical Slide Viewport */}
+      {/* TikTok-style GPU-Accelerated Windowed Vertical Slide Viewport (renders max 5 DOM slides) */}
       <div
         ref={feedRef}
         className="relative z-20 w-full h-full overflow-hidden touch-none overscroll-none"
       >
         <div
           ref={trackContainerRef}
-          className={`w-full h-full flex flex-col will-change-transform ${
+          className={`relative w-full h-full will-change-transform ${
             shouldAnimateTrack
               ? 'transition-transform duration-[150ms] ease-[cubic-bezier(0.22,1,0.36,1)]'
               : 'transition-none'
           }`}
         >
-        {items.map((short, idx) => {
-          const isCurrent = idx === activeIndex;
-          const isNearActive = Math.abs(idx - activeIndex) <= 2;
-          const isSaved = savedSet.has(short.id);
-          const viewsLabel = formatViews(short.viewCount);
-          const hidePosterForVideo =
-            isCurrent && isVideoVisible && !hasError && !isScrollingMotion;
+        {(() => {
+          const windowStart = Math.max(0, activeIndex - 2);
+          const windowEnd = Math.min(items.length - 1, activeIndex + 2);
+          return items.slice(windowStart, windowEnd + 1).map((short, sliceOffset) => {
+            const idx = windowStart + sliceOffset;
+            const isCurrent = idx === activeIndex;
+            const isSaved = savedSet.has(short.id);
+            const viewsLabel = formatViews(short.viewCount);
+            const hidePosterForVideo =
+              isCurrent && isVideoVisible && !hasError && !isScrollingMotion;
 
-          if (!isNearActive) {
             return (
               <article
                 key={short.id}
                 data-short-id={short.id}
-                aria-hidden="true"
-                style={{ contain: 'layout style paint' }}
-                className="relative w-full h-full shrink-0 overflow-hidden"
-              />
-            );
-          }
-
-          return (
-            <article
-              key={short.id}
-              data-short-id={short.id}
-              style={{ contain: 'layout style paint' }}
-              className="relative w-full h-full shrink-0 flex items-center justify-center overflow-hidden"
-            >
+                style={{ top: `${idx * 100}%`, contain: 'layout style paint' }}
+                className="absolute inset-x-0 w-full h-full flex items-center justify-center overflow-hidden"
+              >
               {/* Full-Frame Thumbnail Poster (snappy reveal once live matching video plays behind it) */}
               <div
                 className={`absolute inset-0 bg-black transition-opacity duration-75 ${
@@ -3057,7 +3058,9 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
                       } rounded-full bg-transparent hover:bg-white/10 active:scale-95 text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)] flex items-center justify-center transition-all duration-150 cursor-pointer`}
                     >
                       <Bookmark
-                        className={`w-5 h-5 ${isSaved ? 'fill-current' : ''}`}
+                        className={`w-5 h-5 transition-transform duration-150 ${
+                          isSaved ? 'fill-current scale-110' : 'scale-100'
+                        }`}
                         aria-hidden="true"
                       />
                     </button>
@@ -3100,8 +3103,9 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
                 </>
               )}
             </article>
-          );
-        })}
+            );
+          });
+        })()}
         </div>
       </div>
 

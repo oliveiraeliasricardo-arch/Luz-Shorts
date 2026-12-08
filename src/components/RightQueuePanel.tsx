@@ -177,14 +177,16 @@ export const RightQueuePanel: React.FC<RightQueuePanelProps> = React.memo(({
                 onFocus={() => onPrefetchVideo?.(item)}
                 onTouchStart={() => onPrefetchVideo?.(item)}
                 onClick={() => onSelectIndex(idx)}
-                className="w-full py-2.5 first:pt-0 last:pb-0 flex items-center gap-3 text-left group cursor-pointer"
+                className="w-full py-2.5 first:pt-0 last:pb-0 flex items-center gap-3 text-left group active:scale-[0.985] transition-transform duration-150 cursor-pointer"
               >
                 <div className="w-11 h-14 rounded-lg overflow-hidden bg-black border border-zinc-800/80 shrink-0">
                   <img
                     src={item.thumbnailUrl}
                     alt={item.title}
+                    loading="lazy"
+                    decoding="async"
                     referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
+                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-150"
                   />
                 </div>
                 <div className="min-w-0 flex-1">

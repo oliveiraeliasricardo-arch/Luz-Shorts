@@ -189,26 +189,26 @@
 }
 
 .gracaplay-backdrop-enter {
-  animation: gracaplay-backdrop-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: gracaplay-backdrop-in 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .gracaplay-sheet-enter {
   will-change: transform, opacity;
-  animation: gracaplay-sheet-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: gracaplay-sheet-in 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .gracaplay-view-enter {
   will-change: transform, opacity;
-  animation: gracaplay-view-in 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: gracaplay-view-in 165ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .gracaplay-toast-enter {
   will-change: transform, opacity;
-  animation: gracaplay-toast-in 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: gracaplay-toast-in 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .gracaplay-pop-in {
-  animation: gracaplay-pop-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: gracaplay-pop-in 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 @keyframes gracaplay-cross-trace {
