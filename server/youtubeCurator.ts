@@ -4607,7 +4607,6 @@ export async function getMoreChristianShorts(options: {
 
     const pushDiversifiedItem = (item: ChristianShort) => {
       if (validCat && item.category !== validCat) return;
-      if (isAllFeed && item.category === 'feliz7play') return;
       if (!isCurrentDayEligibleItem(item)) return;
       if (isSeenInSession(item)) return;
       const actorKey = getDiversityActorKey(item);
@@ -4855,7 +4854,6 @@ export async function getMoreChristianShorts(options: {
 
   const pushFallbackItem = (item: ChristianShort) => {
     if (validCat && item.category !== validCat) return;
-    if (isAllFeed && item.category === 'feliz7play') return;
     if (!isCurrentDayEligibleItem(item)) return;
     if (isSeenInSession(item)) return;
     const actorKey = getDiversityActorKey(item);
@@ -4876,7 +4874,7 @@ export async function getMoreChristianShorts(options: {
   const targetBatchSize = validCat === 'pregacoes' ? 20 : validCat === 'testemunhos' ? 16 : 20;
   const fallbackCats: ContentCategory[] = validCat
     ? [validCat]
-    : ['pregacoes', 'shorts', 'escola_sabatina', 'louvores', 'testemunhos'];
+    : ['pregacoes', 'shorts', 'escola_sabatina', 'louvores', 'testemunhos', 'feliz7play'];
   for (const item of cachedCatalog?.items ?? []) {
     if (!fallbackCats.includes(item.category)) continue;
     if (

@@ -14,6 +14,9 @@ export interface YTPlayer {
   getPlayerState: () => number;
   getVideoData?: () => { video_id?: string; title?: string; author?: string; video_quality?: string };
   getIframe?: () => HTMLIFrameElement;
+  setPlaybackRate?: (rate: number) => void;
+  getPlaybackRate?: () => number;
+  getAvailablePlaybackRates?: () => number[];
   destroy: () => void;
 }
 

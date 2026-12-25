@@ -256,6 +256,83 @@
   animation: gracaplay-wordmark-shimmer 4.8s ease-in-out infinite;
 }
 
+@keyframes tiktok-heart-burst {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.35) rotate(var(--heart-rot, -10deg));
+  }
+  20% {
+    opacity: 1;
+    transform: translate(-50%, -54%) scale(1.22) rotate(var(--heart-rot, -10deg));
+  }
+  55% {
+    opacity: 0.96;
+    transform: translate(-50%, -68%) scale(1.0) rotate(var(--heart-rot, -10deg));
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -108%) scale(1.48) rotate(var(--heart-rot, -10deg));
+  }
+}
+
+@keyframes tiktok-spin-disc {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes tiktok-marquee {
+  0% {
+    transform: translate3d(0%, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+@keyframes tiktok-action-pop {
+  0% {
+    transform: scale(1);
+  }
+  35% {
+    transform: scale(1.32);
+  }
+  65% {
+    transform: scale(0.92);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.tiktok-heart-burst {
+  will-change: transform, opacity;
+  animation: tiktok-heart-burst 680ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.tiktok-disc-spin {
+  will-change: transform;
+  animation: tiktok-spin-disc 7s linear infinite;
+}
+
+.tiktok-disc-paused {
+  animation-play-state: paused;
+}
+
+.tiktok-marquee-track {
+  display: inline-flex;
+  white-space: nowrap;
+  will-change: transform;
+  animation: tiktok-marquee 12s linear infinite;
+}
+
+.tiktok-action-pop {
+  animation: tiktok-action-pop 280ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;

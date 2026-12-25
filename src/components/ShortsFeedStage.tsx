@@ -1,14 +1,19 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Bookmark,
+  Check,
   ExternalLink,
+  Forward,
+  Heart,
+  Maximize2,
+  MessageCircle,
+  Minimize2,
+  Music,
   Pause,
   PictureInPicture2,
   Play,
+  Plus,
   RefreshCw,
-  RotateCcw,
-  RotateCw,
-  Share2,
 } from 'lucide-react';
 import type { ChristianShort } from '../types/shorts';
 import { CrossSpinner } from './CrossSpinner';
@@ -19,6 +24,7 @@ import {
   isDocumentPipAvailable,
   syncNativePipPlaybackState,
 } from '../utils/pictureInPicture';
+import { formatHandle, getChannelKey } from '../hooks/useTikTokSocialState';
 
 interface ShortsFeedStageProps {
   items: ChristianShort[];
@@ -32,23 +38,54 @@ interface ShortsFeedStageProps {
   prevCategoryLabel?: string | null;
   nextCategoryLabel?: string | null;
   savedSet: Set<string>;
+  likedSet?: Set<string>;
+  repostedSet?: Set<string>;
+  followedKeysSet?: Set<string>;
+  commentCountsById?: Record<string, number>;
+  playbackRate?: number;
+  cleanDisplayMode?: boolean;
+  onEnterCleanDisplay?: () => void;
+  onExitCleanDisplay?: () => void;
   feedRef: React.RefObject<HTMLDivElement | null>;
   onActiveIndexChange: (index: number) => void;
   onAudioUnlocked: () => void;
   onToggleSave: (shortId: string) => void;
+  onToggleLike?: (short: ChristianShort) => void;
+  onDoubleTapLike?: (short: ChristianShort) => void;
+  onToggleFollow?: (short: ChristianShort) => void;
+  onOpenComments?: (short: ChristianShort) => void;
+  onOpenChannel?: (short: ChristianShort) => void;
+  onSearchTag?: (query: string) => void;
   onShare: (short: ChristianShort) => void;
   onRefresh: () => void;
   onEnded: () => void;
   onUnplayableVideo?: (videoId: string) => void;
   onStepCategory?: (direction: -1 | 1) => void;
   onVideoPlaybackStarted?: (videoId: string) => void;
+  pipTriggerRef?: React.MutableRefObject<(() => void) | null>;
 }
 
 function formatViews(views: number | null): string | null {
   if (views === null || !Number.isFinite(views)) return null;
-  if (views >= 1_000_000) return `${(views / 1_000_000).toFixed(1).replace('.', ',')}M visualizações`;
-  if (views >= 1_000) return `${Math.round(views / 1_000)} mil visualizações`;
-  return `${views} visualizações`;
+  if (views >= 1_000_000) return `${(views / 1_000_000).toFixed(1).replace('.', ',')}M`;
+  if (views >= 1_000) return `${Math.round(views / 1_000)}K`;
+  return String(views);
+}
+
+function extractHashtags(short: ChristianShort): string[] {
+  const tags: string[] = [];
+  const catSlug = short.categoryLabel
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '');
+  if (catSlug) tags.push(catSlug);
+  const titleTags = short.title.match(/#([\p{L}0-9_]{2,24})/gu) ?? [];
+  for (const t of titleTags) {
+    const clean = t.slice(1).toLowerCase();
+    if (!tags.includes(clean)) tags.push(clean);
+  }
+  return tags.slice(0, 3);
 }
 
 function formatPlaybackTime(totalSeconds: number): string {
@@ -417,54 +454,16 @@ const PlaybackProgressBar: React.FC<PlaybackProgressBarProps> = React.memo(({
       onTouchStart={(e) => e.stopPropagation()}
       onTouchMove={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
-      className={`absolute inset-x-0 bottom-0 z-40 bg-gradient-to-t from-black via-black/85 to-transparent ${
-        isCompactLandscape
-          ? 'px-3.5 pt-1 pb-1.5'
-          : 'px-4 pt-2 pb-2.5 sm:px-5 sm:pb-3'
-      }`}
+      className="group/bar absolute inset-x-0 bottom-0 z-40 px-0 pt-2 pb-0"
     >
-      <div className="flex items-center justify-between gap-2 mb-0.5">
-        <div className="flex items-baseline gap-1 font-mono tabular-nums text-[11px] sm:text-xs leading-none">
-          <span ref={timeLabelRef} className="text-white font-semibold">
-            {formatPlaybackTime(displayedTime)}
-          </span>
-          <span className="text-zinc-500">/</span>
-          <span ref={durationLabelRef} className="text-zinc-300">
-            {formatPlaybackTime(effectiveDuration)}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            disabled={!playerReady || effectiveDuration <= 0}
-            onClick={(e) => {
-              e.stopPropagation();
-              seekToSeconds(currentTimeRef.current - 10);
-            }}
-            aria-label="Voltar 10 segundos"
-            title="Voltar 10 segundos"
-            className="inline-flex items-center gap-1 text-[11px] font-mono tabular-nums font-medium text-zinc-300 hover:text-white active:scale-95 py-1 px-1 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-default"
-          >
-            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>10s</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={!playerReady || effectiveDuration <= 0}
-            onClick={(e) => {
-              e.stopPropagation();
-              seekToSeconds(currentTimeRef.current + 10);
-            }}
-            aria-label="Adiantar 10 segundos"
-            title="Adiantar 10 segundos"
-            className="inline-flex items-center gap-1 text-[11px] font-mono tabular-nums font-medium text-zinc-300 hover:text-white active:scale-95 py-1 px-1 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-default"
-          >
-            <span>10s</span>
-            <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
-          </button>
-        </div>
+      <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 bottom-full mb-1.5 flex items-center justify-center gap-1.5 font-mono tabular-nums text-[11px] leading-none px-2 py-1 rounded bg-black/90 border border-white/15 opacity-0 group-hover/bar:opacity-100 group-active/bar:opacity-100 transition-opacity shadow-lg">
+        <span ref={timeLabelRef} className="text-white font-semibold">
+          {formatPlaybackTime(displayedTime)}
+        </span>
+        <span className="text-zinc-400">/</span>
+        <span ref={durationLabelRef} className="text-zinc-200">
+          {formatPlaybackTime(effectiveDuration)}
+        </span>
       </div>
 
       <div
@@ -483,23 +482,21 @@ const PlaybackProgressBar: React.FC<PlaybackProgressBarProps> = React.memo(({
         onPointerUp={handleTrackPointerUp}
         onPointerCancel={handleTrackPointerCancel}
         onKeyDown={handleTrackKeyDown}
-        className={`relative w-full flex items-center cursor-pointer touch-none group focus:outline-none focus-visible:ring-1 focus-visible:ring-white/80 rounded ${
-          isCompactLandscape ? 'h-7' : 'h-8'
-        }`}
+        className="relative w-full h-2 flex items-center cursor-pointer touch-none focus:outline-none focus-visible:ring-1 focus-visible:ring-white/80"
       >
         <div
           ref={trackLineRef}
-          className="relative w-full bg-white/25 rounded-full h-1 group-hover:h-1.5 transition-[height] duration-100"
+          className="relative w-full bg-white/20 h-[2px] group-hover/bar:h-[4px] transition-[height] duration-100"
         >
           <div
             ref={fillBarRef}
-            className="absolute inset-y-0 left-0 bg-white rounded-full pointer-events-none transition-[width] duration-250 ease-linear"
+            className="absolute inset-y-0 left-0 bg-[#FE2C55] pointer-events-none transition-[width] duration-250 ease-linear"
             style={{ width: `${progressPercent}%` }}
           />
           <div
             ref={thumbRef}
             aria-hidden="true"
-            className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white shadow-[0_0_8px_rgba(0,0,0,0.8)] pointer-events-none scale-90 group-hover:scale-105 transition-[left,transform] duration-250 ease-linear"
+            className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3 h-3 rounded-full bg-white shadow-[0_0_6px_rgba(0,0,0,0.9)] pointer-events-none opacity-0 group-hover/bar:opacity-100 transition-[left,opacity] duration-150 ease-linear"
             style={{ left: `${progressPercent}%` }}
           />
         </div>
@@ -520,17 +517,43 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   prevCategoryLabel = null,
   nextCategoryLabel = null,
   savedSet,
+  likedSet,
+  followedKeysSet,
+  commentCountsById,
+  playbackRate = 1,
+  cleanDisplayMode = false,
+  onEnterCleanDisplay,
+  onExitCleanDisplay,
   feedRef,
   onActiveIndexChange,
   onAudioUnlocked,
   onToggleSave,
+  onToggleLike,
+  onDoubleTapLike,
+  onToggleFollow,
+  onOpenComments,
+  onOpenChannel,
+  onSearchTag,
   onShare,
   onRefresh,
   onEnded,
   onUnplayableVideo,
   onStepCategory,
   onVideoPlaybackStarted,
+  pipTriggerRef,
 }) => {
+  const [heartBursts, setHeartBursts] = useState<Array<{ id: number; x: number; y: number; rot: number }>>([]);
+  const [expandedCaptionId, setExpandedCaptionId] = useState<string | null>(null);
+  const [isHolding2x, setIsHolding2x] = useState(false);
+  const [likePopTick, setLikePopTick] = useState(0);
+  const [savePopTick, setSavePopTick] = useState(0);
+  const lastTapTimeRef = useRef<number>(0);
+  const singleTapTimerRef = useRef<number | null>(null);
+  const hold2xTimerRef = useRef<number | null>(null);
+  const holding2xActiveRef = useRef<boolean>(false);
+  const heartBurstIdRef = useRef<number>(1);
+  const playbackRateRef = useRef<number>(playbackRate);
+  playbackRateRef.current = playbackRate;
   const playerSlotRef = useRef<HTMLDivElement | null>(null);
   const playerStageWrapperRef = useRef<HTMLDivElement | null>(null);
   const slotHostRefs = useRef<[HTMLDivElement | null, HTMLDivElement | null]>([null, null]);
@@ -2603,9 +2626,106 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     }
   };
 
-  const handleTapTogglePlayPause = () => {
-    if (touchDraggedRef.current) return;
-    handleTogglePlayPause();
+  // Apply user playback speed cleanly whenever playbackRate or active video changes
+  useEffect(() => {
+    const player = getActivePlayer();
+    if (!player || !playerReady || holding2xActiveRef.current) return;
+    try {
+      player.setPlaybackRate?.(playbackRate);
+    } catch {
+      // Ignore if unsupported by video
+    }
+  }, [playbackRate, activeVideoId, playerReady, getActivePlayer]);
+
+  // Clear pending tap/hold timers cleanly on unmount
+  useEffect(() => {
+    return () => {
+      if (singleTapTimerRef.current !== null) {
+        window.clearTimeout(singleTapTimerRef.current);
+      }
+      if (hold2xTimerRef.current !== null) {
+        window.clearTimeout(hold2xTimerRef.current);
+      }
+    };
+  }, []);
+
+  const spawnHeartBurst = useCallback((clientX: number, clientY: number) => {
+    const rect = feedRef.current?.getBoundingClientRect();
+    const x = rect ? Math.max(24, Math.min(rect.width - 24, clientX - rect.left)) : 180;
+    const y = rect ? Math.max(40, Math.min(rect.height - 40, clientY - rect.top)) : 280;
+    const id = heartBurstIdRef.current++;
+    const rot = Math.round(Math.random() * 26 - 13);
+    setHeartBursts((prev) => [...prev.slice(-4), { id, x, y, rot }]);
+    window.setTimeout(() => {
+      setHeartBursts((prev) => prev.filter((h) => h.id !== id));
+    }, 700);
+  }, [feedRef]);
+
+  const handleStagePointerDown = () => {
+    if (hold2xTimerRef.current !== null) {
+      window.clearTimeout(hold2xTimerRef.current);
+    }
+    hold2xTimerRef.current = window.setTimeout(() => {
+      hold2xTimerRef.current = null;
+      if (isDraggingRef.current || !isPlaying) return;
+      const player = getActivePlayer();
+      if (!player) return;
+      holding2xActiveRef.current = true;
+      setIsHolding2x(true);
+      try {
+        player.setPlaybackRate?.(2);
+      } catch {
+        // Ignore
+      }
+    }, 460);
+  };
+
+  const endHold2x = () => {
+    if (hold2xTimerRef.current !== null) {
+      window.clearTimeout(hold2xTimerRef.current);
+      hold2xTimerRef.current = null;
+    }
+    if (!holding2xActiveRef.current) return;
+    holding2xActiveRef.current = false;
+    setIsHolding2x(false);
+    const player = getActivePlayer();
+    if (!player) return;
+    try {
+      player.setPlaybackRate?.(playbackRateRef.current);
+    } catch {
+      // Ignore
+    }
+  };
+
+  const handleTapTogglePlayPause = (e: React.MouseEvent<HTMLButtonElement>) => {
+    if (touchDraggedRef.current || holding2xActiveRef.current) return;
+    const now = Date.now();
+    const isDoubleTap = now - lastTapTimeRef.current < 260;
+    lastTapTimeRef.current = now;
+
+    if (isDoubleTap && activeShort) {
+      if (singleTapTimerRef.current !== null) {
+        window.clearTimeout(singleTapTimerRef.current);
+        singleTapTimerRef.current = null;
+      }
+      onAudioUnlocked();
+      spawnHeartBurst(e.clientX, e.clientY);
+      setLikePopTick((t) => t + 1);
+      if (onDoubleTapLike) {
+        onDoubleTapLike(activeShort);
+      } else {
+        onToggleLike?.(activeShort);
+      }
+      return;
+    }
+
+    if (singleTapTimerRef.current !== null) {
+      window.clearTimeout(singleTapTimerRef.current);
+    }
+    singleTapTimerRef.current = window.setTimeout(() => {
+      singleTapTimerRef.current = null;
+      handleTogglePlayPause();
+    }, 220);
   };
 
   // Sync Android native Picture-in-Picture eligibility & aspect ratio with live playback state
@@ -2755,6 +2875,18 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     showPipInfoNotice,
   ]);
 
+  useEffect(() => {
+    if (!pipTriggerRef) return;
+    pipTriggerRef.current = () => {
+      void openDocumentPip();
+    };
+    return () => {
+      if (pipTriggerRef.current) {
+        pipTriggerRef.current = null;
+      }
+    };
+  }, [pipTriggerRef, openDocumentPip]);
+
   // Keep Document PiP title & play/pause label synced as videos change or pause
   useEffect(() => {
     if (!isDocPipActive) return;
@@ -2901,346 +3033,834 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   const keepPlayerLayerPainted =
     Boolean(activeVideoId) && !hasError && !isDocPipActive;
 
+  const activeIsLiked = activeShort ? likedSet?.has(activeShort.id) ?? false : false;
+  const activeIsSaved = activeShort ? savedSet.has(activeShort.id) : false;
+  const activeIsFollowed = activeShort
+    ? followedKeysSet?.has(getChannelKey(activeShort)) ?? false
+    : false;
+  const activeCommentCount = activeShort ? commentCountsById?.[activeShort.id] ?? 0 : 0;
+  const activeViewsLabel = activeShort ? formatViews(activeShort.viewCount) : null;
+  const activeIsExpanded = activeShort ? expandedCaptionId === activeShort.id : false;
+  const activeHashtags = activeShort ? extractHashtags(activeShort) : [];
+  const showChrome = Boolean(activeShort && !isCompactNativePip && !cleanDisplayMode);
+
   return (
-    <div className="relative w-full h-full bg-black overflow-hidden select-none overscroll-none">
-      {/* Pull-to-refresh floating indicator */}
-      {!isCompactNativePip && (
-        <div
-          ref={pullIndicatorRef}
-          aria-live="polite"
-          className={`pointer-events-none absolute top-2 left-1/2 z-40 will-change-transform transition-opacity duration-150 ${
-            showPullIndicator ? 'opacity-100' : 'opacity-0'
-          }`}
-          style={{
-            transform: `translate3d(-50%, ${isRefreshing ? 14 : -6}px, 0)`,
-          }}
-        >
+    <div
+      className={
+        isCompactNativePip || cleanDisplayMode
+          ? 'relative w-full h-full bg-black overflow-hidden select-none overscroll-none'
+          : isCompactLandscape
+          ? 'relative w-full h-full bg-black overflow-hidden select-none overscroll-none rounded-xl border border-white/[0.08] shadow-2xl'
+          : 'relative w-full h-full bg-black flex flex-col lg:flex-row lg:items-end lg:gap-4 overflow-hidden lg:overflow-visible select-none overscroll-none'
+      }
+    >
+      {/* Primary Media Column: True 100% Full-Bleed Video Viewport */}
+      <div
+        className={
+          isCompactNativePip || cleanDisplayMode
+            ? 'relative w-full h-full overflow-hidden bg-black'
+            : isCompactLandscape
+            ? 'relative w-full h-full overflow-hidden bg-black'
+            : isHorizontalMode
+            ? 'relative w-full h-full overflow-hidden bg-black lg:w-[min(920px,calc((100dvh-7rem)*16/9))] lg:max-w-full lg:h-full lg:rounded-2xl lg:border lg:border-white/[0.08] lg:shadow-2xl'
+            : 'relative w-full h-full overflow-hidden bg-black lg:flex-none lg:w-[440px] xl:w-[480px] lg:h-full lg:rounded-2xl lg:border lg:border-white/[0.08] lg:shadow-2xl'
+        }
+      >
+        {/* Pure 100% Full-Bleed Video Viewport */}
+        <div className="relative w-full h-full bg-black overflow-hidden">
+          {/* Pull-to-refresh floating indicator */}
+          {!isCompactNativePip && (
+            <div
+              ref={pullIndicatorRef}
+              aria-live="polite"
+              className={`pointer-events-none absolute top-2 left-1/2 z-40 will-change-transform transition-opacity duration-150 ${
+                showPullIndicator ? 'opacity-100' : 'opacity-0'
+              }`}
+              style={{
+                transform: `translate3d(-50%, ${isRefreshing ? 14 : -6}px, 0)`,
+              }}
+            >
+              <div
+                className={`flex items-center gap-2 px-3.5 py-2 rounded-full border text-xs font-semibold shadow-lg whitespace-nowrap transition-colors duration-150 ${
+                  readyToRefresh || isRefreshing
+                    ? 'bg-white border-white text-black'
+                    : 'bg-zinc-950 border-zinc-800 text-zinc-100'
+                }`}
+              >
+                {isRefreshing ? (
+                  <CrossSpinner className="w-4 h-4 shrink-0 text-black" />
+                ) : (
+                  <RefreshCw
+                    ref={pullIconRef}
+                    className="w-3.5 h-3.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                )}
+                <span>
+                  {isRefreshing
+                    ? 'Atualizando vídeos...'
+                    : readyToRefresh
+                    ? 'Solte para atualizar o feed'
+                    : 'Deslize mais para atualizar'}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {/* Subtle transient PiP notice on unsupported web browsers */}
+          {pipNotice && !isCompactNativePip && (
+            <div
+              role="status"
+              className="gracaplay-toast-enter pointer-events-none absolute top-3 inset-x-4 z-50 flex justify-center"
+            >
+              <div className="px-3.5 py-2 rounded-xl bg-zinc-950/95 border border-zinc-700 text-xs font-medium text-zinc-100 text-center shadow-xl max-w-[300px]">
+                {pipNotice}
+              </div>
+            </div>
+          )}
+
+          {/* Persistent Single YouTube Player Layer */}
           <div
-            className={`flex items-center gap-2 px-3.5 py-2 rounded-full border text-xs font-semibold shadow-lg whitespace-nowrap transition-colors duration-150 ${
-              readyToRefresh || isRefreshing
-                ? 'bg-white border-white text-black'
-                : 'bg-zinc-950 border-zinc-800 text-zinc-100'
+            className={`absolute inset-0 z-10 pointer-events-none transition-opacity duration-100 ${
+              keepPlayerLayerPainted ? 'opacity-100' : 'opacity-0'
             }`}
           >
-            {isRefreshing ? (
-              <CrossSpinner className="w-4 h-4 shrink-0 text-black" />
-            ) : (
-              <RefreshCw
-                ref={pullIconRef}
-                className="w-3.5 h-3.5 shrink-0"
-                aria-hidden="true"
-              />
-            )}
-            <span>
-              {isRefreshing
-                ? 'Atualizando vídeos...'
-                : readyToRefresh
-                ? 'Solte para atualizar o feed'
-                : 'Deslize mais para atualizar'}
-            </span>
+            <div ref={playerSlotRef} className="w-full h-full" />
           </div>
-        </div>
-      )}
 
-      {/* Subtle transient PiP notice on unsupported web browsers */}
-      {pipNotice && !isCompactNativePip && (
-        <div
-          role="status"
-          className="gracaplay-toast-enter pointer-events-none absolute top-3 inset-x-4 z-50 flex justify-center"
-        >
-          <div className="px-3.5 py-2 rounded-xl bg-zinc-950/95 border border-zinc-700 text-xs font-medium text-zinc-100 text-center shadow-xl max-w-[300px]">
-            {pipNotice}
+          {/* In-app placeholder while video is floating in Web Document PiP */}
+          {isDocPipActive && !isCompactNativePip && (
+            <div className="absolute inset-0 z-30 bg-black/95 flex flex-col items-center justify-center px-6 text-center gap-3">
+              <div className="w-12 h-12 rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center justify-center text-white">
+                <PictureInPicture2 className="w-6 h-6" aria-hidden="true" />
+              </div>
+              <div className="space-y-1 max-w-[260px]">
+                <p className="text-sm font-semibold text-white">
+                  Reproduzindo na janela flutuante
+                </p>
+                {activeShort && (
+                  <p className="text-xs text-zinc-400 line-clamp-2">{activeShort.title}</p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={closeDocumentPip}
+                className="px-4 py-2 rounded-xl bg-white hover:bg-zinc-200 active:scale-[0.97] text-xs font-semibold text-black transition-all cursor-pointer"
+              >
+                Trazer vídeo de volta
+              </button>
+            </div>
+          )}
+
+          {/* TikTok-style GPU-Accelerated Windowed Vertical Slide Viewport (renders max 5 DOM slides) */}
+          <div
+            ref={feedRef}
+            className="relative z-20 w-full h-full overflow-hidden touch-none overscroll-none"
+          >
+            <div
+              ref={trackContainerRef}
+              className={`relative w-full h-full will-change-transform ${
+                shouldAnimateTrack
+                  ? 'transition-transform duration-[150ms] ease-[cubic-bezier(0.22,1,0.36,1)]'
+                  : 'transition-none'
+              }`}
+            >
+              {(() => {
+                const windowStart = Math.max(0, activeIndex - 2);
+                const windowEnd = Math.min(items.length - 1, activeIndex + 2);
+                return items.slice(windowStart, windowEnd + 1).map((short, sliceOffset) => {
+                  const idx = windowStart + sliceOffset;
+                  const isCurrent = idx === activeIndex;
+                  const hidePosterForVideo =
+                    isCurrent && isVideoVisible && !hasError && !isScrollingMotion;
+                  const keepFullPoster = short.category !== 'shorts';
+
+                  return (
+                    <article
+                      key={short.id}
+                      data-short-id={short.id}
+                      style={{ top: `${idx * 100}%`, contain: 'layout style paint' }}
+                      className="absolute inset-x-0 w-full h-full flex items-center justify-center overflow-hidden"
+                    >
+                      {/* Thumbnail Poster (object-contain for non-shorts so embedded thumbnail titles never crop) */}
+                      <div
+                        className={`absolute inset-0 bg-black transition-opacity duration-75 ${
+                          hidePosterForVideo ? 'opacity-0 pointer-events-none' : 'opacity-100'
+                        }`}
+                      >
+                        <img
+                          src={short.thumbnailUrl}
+                          alt={short.title}
+                          referrerPolicy="no-referrer"
+                          loading="eager"
+                          decoding={isCurrent ? 'sync' : 'async'}
+                          fetchPriority={isCurrent ? 'high' : 'auto'}
+                          className={`w-full h-full ${
+                            keepFullPoster ? 'object-contain' : 'object-cover'
+                          }`}
+                        />
+                      </div>
+
+                      {/* Tap-to-play/pause + double-tap-to-like + hold-to-2x interactive surface */}
+                      <button
+                        type="button"
+                        data-stage-surface="true"
+                        onClick={handleTapTogglePlayPause}
+                        onPointerDown={handleStagePointerDown}
+                        onPointerUp={endHold2x}
+                        onPointerCancel={endHold2x}
+                        onPointerLeave={endHold2x}
+                        aria-label={isPlaying ? 'Pausar vídeo' : 'Reproduzir vídeo'}
+                        className="absolute inset-0 z-10 w-full h-full cursor-pointer focus:outline-none"
+                      />
+
+                      {/* Double-tap bursting TikTok hearts */}
+                      {isCurrent && heartBursts.length > 0 && (
+                        <div
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-0 z-30 overflow-hidden"
+                        >
+                          {heartBursts.map((burst) => (
+                            <Heart
+                              key={burst.id}
+                              style={{
+                                left: `${burst.x}px`,
+                                top: `${burst.y}px`,
+                                ['--heart-rot' as string]: `${burst.rot}deg`,
+                              }}
+                              className="tiktok-heart-burst absolute w-24 h-24 fill-[#FE2C55] text-[#FE2C55] drop-shadow-[0_6px_18px_rgba(0,0,0,0.65)]"
+                            />
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Hold-to-2x speed indicator */}
+                      {isCurrent && isHolding2x && (
+                        <div
+                          aria-live="polite"
+                          className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 z-40 px-3.5 py-1 rounded-full bg-black/80 backdrop-blur-md border border-white/15 text-xs font-bold text-white tabular-nums"
+                        >
+                          2x Velocidade
+                        </div>
+                      )}
+
+                      {/* Clean display exit button */}
+                      {isCurrent && cleanDisplayMode && onExitCleanDisplay && (
+                        <button
+                          type="button"
+                          data-no-swipe="true"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onExitCleanDisplay();
+                          }}
+                          className="absolute bottom-5 right-4 z-40 inline-flex items-center gap-1.5 h-9 px-3 rounded-full bg-black/70 backdrop-blur-md border border-white/20 text-xs font-semibold text-white cursor-pointer"
+                        >
+                          <Minimize2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Sair</span>
+                        </button>
+                      )}
+
+                      {/* Desktop / Landscape one-tap Tela cheia toggle */}
+                      {isCurrent && !cleanDisplayMode && !isCompactNativePip && onEnterCleanDisplay && (
+                        <button
+                          type="button"
+                          data-no-swipe="true"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onEnterCleanDisplay();
+                          }}
+                          aria-label="Tela cheia"
+                          title="Tela cheia"
+                          className={`${
+                            isCompactLandscape ? 'flex' : 'hidden lg:flex'
+                          } absolute top-3 right-3 z-40 w-8 h-8 rounded-full bg-black/55 hover:bg-black/80 backdrop-blur-md border border-white/15 items-center justify-center text-white transition-all active:scale-95 cursor-pointer`}
+                        >
+                          <Maximize2 className="w-4 h-4" aria-hidden="true" />
+                        </button>
+                      )}
+
+                      {/* Cross loading spinner while video initializes behind poster */}
+                      {isCurrent &&
+                        !isVideoVisible &&
+                        showBufferingSpinner &&
+                        !hasError &&
+                        !isActivelyDisplaced &&
+                        !isDocPipActive &&
+                        !feedbackState && (
+                          <div
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-transparent"
+                          >
+                            <CrossSpinner className="w-11 h-11 text-white" />
+                          </div>
+                        )}
+
+                      {/* Play/Pause center feedback */}
+                      {isCurrent &&
+                        (feedbackState ||
+                          (!isPlaying &&
+                            isVideoVisible &&
+                            !showBufferingSpinner &&
+                            !hasError &&
+                            !isActivelyDisplaced)) && (
+                          <div
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center"
+                          >
+                            <div className="gracaplay-pop-in text-white/85 drop-shadow-[0_4px_20px_rgba(0,0,0,0.85)]">
+                              {feedbackState === 'pause' || (!isPlaying && !feedbackState) ? (
+                                <Play className="w-16 h-16 fill-current ml-1 opacity-85" />
+                              ) : (
+                                <Pause className="w-14 h-14 fill-current opacity-85" />
+                              )}
+                            </div>
+                          </div>
+                        )}
+
+                      {/* Embed restriction fallback */}
+                      {isCurrent && hasError && (
+                        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center px-6 text-center bg-black/95 text-white space-y-3">
+                          <p className="text-sm font-medium text-zinc-200">
+                            Este vídeo restringiu a reprodução incorporada neste navegador.
+                          </p>
+                          <a
+                            href={
+                              short.category === 'louvores' ||
+                              short.category === 'pregacoes' ||
+                              short.category === 'escola_sabatina' ||
+                              short.category === 'feliz7play'
+                                ? short.youtubeUrl
+                                : short.shortsUrl
+                            }
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white hover:bg-zinc-200 text-xs font-semibold text-black transition-colors"
+                          >
+                            <ExternalLink className="w-4 h-4" aria-hidden="true" />
+                            <span>Assistir no YouTube</span>
+                          </a>
+                        </div>
+                      )}
+                    </article>
+                  );
+                });
+              })()}
+            </div>
           </div>
-        </div>
-      )}
 
-      {/* Persistent Single YouTube Player Layer */}
-      <div
-        className={`absolute inset-0 z-10 pointer-events-none transition-opacity duration-100 ${
-          keepPlayerLayerPainted ? 'opacity-100' : 'opacity-0'
-        }`}
-      >
-        <div ref={playerSlotRef} className="w-full h-full" />
+          {/* Edge-hugging bottom gradient scrim for full-bleed readability */}
+          {showChrome && activeShort && (
+            <div
+              className={`pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/35 to-transparent z-20 ${
+                isCompactLandscape ? 'h-20' : 'h-28'
+              }`}
+            />
+          )}
+
+          {/* Edge-tucked Full-Bleed Bottom Caption & Mobile Compact Actions (sits inside lower band on 16:9 videos) */}
+          {showChrome && activeShort && (
+            <div
+              data-no-swipe="true"
+              className={`absolute inset-x-0 bottom-[10px] z-30 flex flex-col justify-end pointer-events-none ${
+                isCompactLandscape ? 'px-3 pr-[196px]' : 'px-3 lg:px-4'
+              } space-y-1`}
+            >
+              {/* Title + expand */}
+              <div className="pointer-events-auto flex items-start gap-2 min-w-0">
+                <p
+                  className={`flex-1 min-w-0 text-[12.5px] lg:text-[13px] font-medium text-white leading-snug drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)] break-words ${
+                    activeIsExpanded ? 'max-h-[96px] overflow-y-auto pr-1' : 'line-clamp-1'
+                  }`}
+                >
+                  {activeShort.title}
+                  {activeIsExpanded && activeShort.description
+                    ? ` — ${activeShort.description.slice(0, 220)}`
+                    : ''}
+                </p>
+                {(activeShort.title.length > 42 || (activeIsExpanded && activeShort.description)) && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setExpandedCaptionId(activeIsExpanded ? null : activeShort.id);
+                    }}
+                    className="text-[11px] font-bold text-white/90 hover:text-white shrink-0 pt-0.5 drop-shadow cursor-pointer"
+                  >
+                    {activeIsExpanded ? 'menos' : 'mais'}
+                  </button>
+                )}
+              </div>
+
+              {activeIsExpanded && activeHashtags.length > 0 && (
+                <div className="pointer-events-auto flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  {activeHashtags.map((tag) => (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSearchTag?.(tag);
+                      }}
+                      className="text-[11px] font-semibold text-white/90 hover:text-white whitespace-nowrap drop-shadow cursor-pointer"
+                    >
+                      #{tag}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Mobile Single Compact Bar */}
+              <div className="lg:hidden pointer-events-auto flex items-center justify-between gap-2 min-w-0">
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <div className="relative shrink-0">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenChannel?.(activeShort);
+                      }}
+                      aria-label={`Abrir canal ${activeShort.channelTitle}`}
+                      className="w-7 h-7 rounded-full border border-white/60 overflow-hidden bg-zinc-900 block cursor-pointer shadow"
+                    >
+                      <img
+                        src={activeShort.thumbnailUrl}
+                        alt={activeShort.channelTitle}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    </button>
+                    {onToggleFollow && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onAudioUnlocked();
+                          onToggleFollow(activeShort);
+                        }}
+                        aria-label={
+                          activeIsFollowed
+                            ? `Deixar de seguir ${activeShort.channelTitle}`
+                            : `Seguir ${activeShort.channelTitle}`
+                        }
+                        className={`absolute -bottom-1 -right-1 w-4 h-4 rounded-full flex items-center justify-center shadow cursor-pointer ${
+                          activeIsFollowed ? 'bg-white text-black' : 'bg-[#FE2C55] text-white'
+                        }`}
+                      >
+                        {activeIsFollowed ? (
+                          <Check className="w-2.5 h-2.5 stroke-[3]" aria-hidden="true" />
+                        ) : (
+                          <Plus className="w-2.5 h-2.5 stroke-[3]" aria-hidden="true" />
+                        )}
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenChannel?.(activeShort);
+                    }}
+                    className="text-[12px] font-display font-bold text-white hover:underline truncate min-w-0 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)] cursor-pointer"
+                  >
+                    {formatHandle(activeShort.channelTitle)}
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onAudioUnlocked();
+                      setLikePopTick((t) => t + 1);
+                      onToggleLike?.(activeShort);
+                    }}
+                    aria-label={activeIsLiked ? 'Descurtir vídeo' : 'Curtir vídeo'}
+                    className="flex items-center gap-0.5 p-1 active:scale-90 transition-transform cursor-pointer"
+                  >
+                    <Heart
+                      key={activeIsLiked ? `mliked-${likePopTick}` : 'munliked'}
+                      className={`w-5 h-5 drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)] ${
+                        activeIsLiked
+                          ? 'fill-[#FE2C55] text-[#FE2C55] tiktok-action-pop'
+                          : 'text-white'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    {(activeIsLiked || activeViewsLabel) && (
+                      <span className="text-[10.5px] font-semibold text-white tabular-nums drop-shadow">
+                        {activeIsLiked ? '1' : activeViewsLabel}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onAudioUnlocked();
+                      onOpenComments?.(activeShort);
+                    }}
+                    aria-label="Abrir comentários e notas"
+                    className="flex items-center gap-0.5 p-1 active:scale-90 transition-transform cursor-pointer"
+                  >
+                    <MessageCircle
+                      className="w-5 h-5 text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]"
+                      aria-hidden="true"
+                    />
+                    {activeCommentCount > 0 && (
+                      <span className="text-[10.5px] font-semibold text-white tabular-nums drop-shadow">
+                        {activeCommentCount}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onAudioUnlocked();
+                      setSavePopTick((t) => t + 1);
+                      onToggleSave(activeShort.id);
+                    }}
+                    aria-label={activeIsSaved ? 'Remover dos salvos' : 'Salvar vídeo'}
+                    className="p-1 active:scale-90 transition-transform cursor-pointer"
+                  >
+                    <Bookmark
+                      key={activeIsSaved ? `msaved-${savePopTick}` : 'munsaved'}
+                      className={`w-5 h-5 drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)] ${
+                        activeIsSaved
+                          ? 'fill-[#FACE15] text-[#FACE15] tiktok-action-pop'
+                          : 'text-white'
+                      }`}
+                      aria-hidden="true"
+                    />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onAudioUnlocked();
+                      onShare(activeShort);
+                    }}
+                    aria-label="Compartilhar e mais opções"
+                    className="p-1 active:scale-90 transition-transform cursor-pointer"
+                  >
+                    <Forward
+                      className="w-5 h-5 text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]"
+                      aria-hidden="true"
+                    />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenChannel?.(activeShort);
+                    }}
+                    aria-label={`Som original de ${activeShort.channelTitle}`}
+                    className="w-6.5 h-6.5 rounded-full bg-[radial-gradient(circle,#27272a_0%,#111_55%,#3f3f46_100%)] p-[4px] border border-white/25 shrink-0 cursor-pointer shadow"
+                  >
+                    <img
+                      src={activeShort.thumbnailUrl}
+                      alt=""
+                      referrerPolicy="no-referrer"
+                      className={`w-full h-full rounded-full object-cover tiktok-disc-spin ${
+                        isPlaying ? '' : 'tiktok-disc-paused'
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
+
+              {/* Desktop Compact Creator + Sound Single Line */}
+              <div className="hidden lg:flex pointer-events-auto items-center justify-between gap-3 min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenChannel?.(activeShort);
+                    }}
+                    className="text-[12.5px] font-display font-bold text-white hover:underline truncate drop-shadow cursor-pointer"
+                  >
+                    {formatHandle(activeShort.channelTitle)}
+                  </button>
+                  {activeShort.durationLabel && (
+                    <span className="text-[11px] font-mono tabular-nums text-zinc-200/90 shrink-0 drop-shadow">
+                      · {activeShort.durationLabel}
+                    </span>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenChannel?.(activeShort);
+                  }}
+                  className="inline-flex items-center gap-1 max-w-[210px] overflow-hidden text-[11px] text-white/90 hover:text-white drop-shadow cursor-pointer shrink-0"
+                >
+                  <Music className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <div className="overflow-hidden whitespace-nowrap min-w-0">
+                    <span className={isPlaying ? 'tiktok-marquee-track' : 'truncate inline-block'}>
+                      <span>Som original · {activeShort.channelTitle}&nbsp;&nbsp;&nbsp;&nbsp;</span>
+                      {isPlaying && (
+                        <span aria-hidden="true">
+                          Som original · {activeShort.channelTitle}&nbsp;&nbsp;&nbsp;&nbsp;
+                        </span>
+                      )}
+                    </span>
+                  </div>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Compact Landscape bottom-right floating action buttons */}
+          {showChrome && activeShort && isCompactLandscape && (
+            <div
+              data-no-swipe="true"
+              className="absolute right-3 bottom-3 z-30 flex items-center gap-2"
+            >
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onAudioUnlocked();
+                  setLikePopTick((t) => t + 1);
+                  onToggleLike?.(activeShort);
+                }}
+                aria-label="Curtir"
+                className="w-9 h-9 rounded-full bg-black/60 backdrop-blur-md border border-white/15 flex items-center justify-center cursor-pointer"
+              >
+                <Heart
+                  className={`w-4.5 h-4.5 ${
+                    activeIsLiked ? 'fill-[#FE2C55] text-[#FE2C55]' : 'text-white'
+                  }`}
+                  aria-hidden="true"
+                />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onAudioUnlocked();
+                  onOpenComments?.(activeShort);
+                }}
+                aria-label="Notas"
+                className="w-9 h-9 rounded-full bg-black/60 backdrop-blur-md border border-white/15 flex items-center justify-center cursor-pointer"
+              >
+                <MessageCircle className="w-4.5 h-4.5 text-white" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onAudioUnlocked();
+                  setSavePopTick((t) => t + 1);
+                  onToggleSave(activeShort.id);
+                }}
+                aria-label="Salvar"
+                className="w-9 h-9 rounded-full bg-black/60 backdrop-blur-md border border-white/15 flex items-center justify-center cursor-pointer"
+              >
+                <Bookmark
+                  className={`w-4.5 h-4.5 ${
+                    activeIsSaved ? 'fill-[#FACE15] text-[#FACE15]' : 'text-white'
+                  }`}
+                  aria-hidden="true"
+                />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onAudioUnlocked();
+                  onShare(activeShort);
+                }}
+                aria-label="Enviar"
+                className="w-9 h-9 rounded-full bg-black/60 backdrop-blur-md border border-white/15 flex items-center justify-center cursor-pointer"
+              >
+                <Forward className="w-4.5 h-4.5 text-white" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
+          {/* Flush Razor-Thin Progress Bar at Very Bottom Edge */}
+          <PlaybackProgressBar
+            visible={Boolean(activeShort && !hasError && !isCompactNativePip && !cleanDisplayMode)}
+            activeVideoId={activeVideoId}
+            fallbackDuration={fallbackDuration}
+            playerReady={playerReady}
+            isPlaying={isPlaying}
+            hasError={hasError}
+            isCompactLandscape={isCompactLandscape}
+            getActivePlayer={getActivePlayer}
+            onAudioUnlocked={onAudioUnlocked}
+            clockHandleRef={clockHandleRef}
+          />
+        </div>
       </div>
 
-      {/* In-app placeholder while video is floating in Web Document PiP */}
-      {isDocPipActive && !isCompactNativePip && (
-        <div className="absolute inset-0 z-30 bg-black/95 flex flex-col items-center justify-center px-6 text-center gap-3">
-          <div className="w-12 h-12 rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center justify-center text-white">
-            <PictureInPicture2 className="w-6 h-6" aria-hidden="true" />
-          </div>
-          <div className="space-y-1 max-w-[260px]">
-            <p className="text-sm font-semibold text-white">
-              Reproduzindo na janela flutuante
-            </p>
-            {activeShort && (
-              <p className="text-xs text-zinc-400 line-clamp-2">{activeShort.title}</p>
+      {/* Desktop Authentic TikTok Right Action Rail (OUTSIDE the video card — ZERO Overlap) */}
+      {showChrome && activeShort && !isCompactLandscape && (
+        <div
+          data-no-swipe="true"
+          className="hidden lg:flex flex-col items-center justify-end gap-4 shrink-0 w-[62px] pb-2"
+        >
+          {/* 1. Channel Avatar + Follow (+) Badge */}
+          <div className="relative mb-1.5">
+            <button
+              type="button"
+              onClick={() => onOpenChannel?.(activeShort)}
+              aria-label={`Abrir canal ${activeShort.channelTitle}`}
+              className="w-12 h-12 rounded-full border-2 border-white overflow-hidden bg-zinc-900 shadow-lg cursor-pointer block"
+            >
+              <img
+                src={activeShort.thumbnailUrl}
+                alt={activeShort.channelTitle}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+            </button>
+            {onToggleFollow && (
+              <button
+                type="button"
+                onClick={() => {
+                  onAudioUnlocked();
+                  onToggleFollow(activeShort);
+                }}
+                aria-label={
+                  activeIsFollowed
+                    ? `Deixar de seguir ${activeShort.channelTitle}`
+                    : `Seguir ${activeShort.channelTitle}`
+                }
+                className={`absolute -bottom-2 left-1/2 -translate-x-1/2 w-[22px] h-[22px] rounded-full flex items-center justify-center shadow-md transition-transform active:scale-90 cursor-pointer ${
+                  activeIsFollowed ? 'bg-white text-black' : 'bg-[#FE2C55] text-white'
+                }`}
+              >
+                {activeIsFollowed ? (
+                  <Check className="w-3.5 h-3.5 stroke-[3]" aria-hidden="true" />
+                ) : (
+                  <Plus className="w-3.5 h-3.5 stroke-[3]" aria-hidden="true" />
+                )}
+              </button>
             )}
           </div>
+
+          {/* 2. Heart (Curtir) */}
           <button
             type="button"
-            onClick={closeDocumentPip}
-            className="px-4 py-2 rounded-xl bg-white hover:bg-zinc-200 active:scale-[0.97] text-xs font-semibold text-black transition-all cursor-pointer"
+            onClick={() => {
+              onAudioUnlocked();
+              setLikePopTick((t) => t + 1);
+              onToggleLike?.(activeShort);
+            }}
+            aria-label={activeIsLiked ? 'Descurtir vídeo' : 'Curtir vídeo'}
+            className="flex flex-col items-center gap-1 cursor-pointer group"
           >
-            Trazer vídeo de volta
+            <span className="w-12 h-12 rounded-full bg-[#1f1f23] group-hover:bg-[#2a2a30] flex items-center justify-center transition-colors">
+              <Heart
+                key={activeIsLiked ? `dliked-${likePopTick}` : 'dunliked'}
+                className={`w-6 h-6 transition-transform group-active:scale-90 ${
+                  activeIsLiked
+                    ? 'fill-[#FE2C55] text-[#FE2C55] tiktok-action-pop'
+                    : 'fill-white text-white'
+                }`}
+                aria-hidden="true"
+              />
+            </span>
+            <span className="text-[11.5px] font-semibold text-zinc-200 tabular-nums">
+              {activeIsLiked ? '1' : activeViewsLabel ?? 'Curtir'}
+            </span>
+          </button>
+
+          {/* 3. Comments (Notas) */}
+          <button
+            type="button"
+            onClick={() => {
+              onAudioUnlocked();
+              onOpenComments?.(activeShort);
+            }}
+            aria-label="Abrir comentários e notas"
+            className="flex flex-col items-center gap-1 cursor-pointer group"
+          >
+            <span className="w-12 h-12 rounded-full bg-[#1f1f23] group-hover:bg-[#2a2a30] flex items-center justify-center transition-colors">
+              <MessageCircle
+                className="w-6 h-6 fill-white text-white transition-transform group-active:scale-90"
+                aria-hidden="true"
+              />
+            </span>
+            <span className="text-[11.5px] font-semibold text-zinc-200 tabular-nums">
+              {activeCommentCount > 0 ? activeCommentCount : 'Notas'}
+            </span>
+          </button>
+
+          {/* 4. Bookmark (Salvar) */}
+          <button
+            type="button"
+            onClick={() => {
+              onAudioUnlocked();
+              setSavePopTick((t) => t + 1);
+              onToggleSave(activeShort.id);
+            }}
+            aria-label={activeIsSaved ? 'Remover dos salvos' : 'Salvar vídeo'}
+            className="flex flex-col items-center gap-1 cursor-pointer group"
+          >
+            <span className="w-12 h-12 rounded-full bg-[#1f1f23] group-hover:bg-[#2a2a30] flex items-center justify-center transition-colors">
+              <Bookmark
+                key={activeIsSaved ? `dsaved-${savePopTick}` : 'dunsaved'}
+                className={`w-6 h-6 transition-transform group-active:scale-90 ${
+                  activeIsSaved
+                    ? 'fill-[#FACE15] text-[#FACE15] tiktok-action-pop'
+                    : 'fill-white text-white'
+                }`}
+                aria-hidden="true"
+              />
+            </span>
+            <span className="text-[11.5px] font-semibold text-zinc-200">
+              {activeIsSaved ? 'Salvo' : 'Salvar'}
+            </span>
+          </button>
+
+          {/* 5. Share Arrow */}
+          <button
+            type="button"
+            onClick={() => {
+              onAudioUnlocked();
+              onShare(activeShort);
+            }}
+            aria-label="Compartilhar e mais opções"
+            className="flex flex-col items-center gap-1 cursor-pointer group"
+          >
+            <span className="w-12 h-12 rounded-full bg-[#1f1f23] group-hover:bg-[#2a2a30] flex items-center justify-center transition-colors">
+              <Forward
+                className="w-6 h-6 fill-white text-white transition-transform group-active:scale-90"
+                aria-hidden="true"
+              />
+            </span>
+            <span className="text-[11.5px] font-semibold text-zinc-200">Enviar</span>
+          </button>
+
+          {/* 6. Spinning TikTok Audio Vinyl Disc */}
+          <button
+            type="button"
+            onClick={() => onOpenChannel?.(activeShort)}
+            aria-label={`Som original de ${activeShort.channelTitle}`}
+            className="mt-0.5 w-11 h-11 rounded-full bg-[radial-gradient(circle,#27272a_0%,#111_55%,#3f3f46_100%)] p-[7px] border border-white/15 shadow-lg cursor-pointer shrink-0"
+          >
+            <img
+              src={activeShort.thumbnailUrl}
+              alt=""
+              referrerPolicy="no-referrer"
+              className={`w-full h-full rounded-full object-cover tiktok-disc-spin ${
+                isPlaying ? '' : 'tiktok-disc-paused'
+              }`}
+            />
           </button>
         </div>
       )}
-
-      {/* TikTok-style GPU-Accelerated Windowed Vertical Slide Viewport (renders max 5 DOM slides) */}
-      <div
-        ref={feedRef}
-        className="relative z-20 w-full h-full overflow-hidden touch-none overscroll-none"
-      >
-        <div
-          ref={trackContainerRef}
-          className={`relative w-full h-full will-change-transform ${
-            shouldAnimateTrack
-              ? 'transition-transform duration-[150ms] ease-[cubic-bezier(0.22,1,0.36,1)]'
-              : 'transition-none'
-          }`}
-        >
-        {(() => {
-          const windowStart = Math.max(0, activeIndex - 2);
-          const windowEnd = Math.min(items.length - 1, activeIndex + 2);
-          return items.slice(windowStart, windowEnd + 1).map((short, sliceOffset) => {
-            const idx = windowStart + sliceOffset;
-            const isCurrent = idx === activeIndex;
-            const isSaved = savedSet.has(short.id);
-            const viewsLabel = formatViews(short.viewCount);
-            const hidePosterForVideo =
-              isCurrent && isVideoVisible && !hasError && !isScrollingMotion;
-
-            return (
-              <article
-                key={short.id}
-                data-short-id={short.id}
-                style={{ top: `${idx * 100}%`, contain: 'layout style paint' }}
-                className="absolute inset-x-0 w-full h-full flex items-center justify-center overflow-hidden"
-              >
-              {/* Full-Frame Thumbnail Poster (snappy reveal once live matching video plays behind it) */}
-              <div
-                className={`absolute inset-0 bg-black transition-opacity duration-75 ${
-                  hidePosterForVideo ? 'opacity-0 pointer-events-none' : 'opacity-100'
-                }`}
-              >
-                <img
-                  src={short.thumbnailUrl}
-                  alt={short.title}
-                  referrerPolicy="no-referrer"
-                  loading="eager"
-                  decoding={isCurrent ? 'sync' : 'async'}
-                  fetchPriority={isCurrent ? 'high' : 'auto'}
-                  className={`w-full h-full ${
-                    isHorizontalMode &&
-                    (short.category === 'escola_sabatina' || short.category === 'testemunhos')
-                      ? 'object-contain'
-                      : 'object-cover'
-                  }`}
-                />
-              </div>
-
-              {/* Tap-to-play/pause interactive surface */}
-              <button
-                type="button"
-                data-stage-surface="true"
-                onClick={handleTapTogglePlayPause}
-                aria-label={isPlaying ? 'Pausar vídeo' : 'Reproduzir vídeo'}
-                className="absolute inset-0 z-10 w-full h-full cursor-pointer focus:outline-none"
-              />
-
-              {/* Cross loading spinner while video initializes behind poster (never overlaps YouTube's own spinner) */}
-              {isCurrent && !isVideoVisible && showBufferingSpinner && !hasError && !isActivelyDisplaced && !isDocPipActive && !feedbackState && (
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-transparent"
-                >
-                  <CrossSpinner className="w-11 h-11 text-white" />
-                </div>
-              )}
-
-              {/* Snappy transient Play/Pause feedback */}
-              {isCurrent && feedbackState && (
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center"
-                >
-                  <div className="gracaplay-pop-in w-14 h-14 rounded-full bg-black/55 backdrop-blur-sm text-white flex items-center justify-center">
-                    {feedbackState === 'play' ? (
-                      <Play className="w-6 h-6 fill-current ml-0.5" />
-                    ) : (
-                      <Pause className="w-6 h-6 fill-current" />
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* Embed restriction fallback */}
-              {isCurrent && hasError && (
-                <div className="absolute inset-0 z-20 flex flex-col items-center justify-center px-6 text-center bg-black/90 text-white space-y-3">
-                  <p className="text-sm font-medium text-zinc-200">
-                    Este vídeo restringiu a reprodução incorporada neste navegador.
-                  </p>
-                  <a
-                    href={
-                      short.category === 'louvores' ||
-                      short.category === 'pregacoes' ||
-                      short.category === 'escola_sabatina' ||
-                      short.category === 'feliz7play'
-                        ? short.youtubeUrl
-                        : short.shortsUrl
-                    }
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white hover:bg-zinc-200 text-xs font-semibold text-black transition-colors"
-                  >
-                    <ExternalLink className="w-4 h-4" aria-hidden="true" />
-                    <span>Assistir no YouTube</span>
-                  </a>
-                </div>
-              )}
-
-              {/* Bottom measured contrast scrim + video details (hidden in compact Android PiP window) */}
-              {!isCompactNativePip && (
-                <>
-                  <div
-                    className={`pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/50 to-transparent z-20 ${
-                      isCompactLandscape ? 'h-28' : 'h-56'
-                    }`}
-                  />
-
-                  <div
-                    className={`absolute inset-x-0 bottom-0 z-30 flex flex-col justify-end pointer-events-none ${
-                      isCompactLandscape
-                        ? 'px-3.5 pt-2 pb-[56px] pr-[152px]'
-                        : 'px-4 pt-4 pb-[84px] pr-16 sm:px-5 sm:pt-5 sm:pb-[90px] sm:pr-20'
-                    }`}
-                  >
-                    <div className={isCompactLandscape ? 'space-y-0.5' : 'space-y-1.5'}>
-                      <div className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-200 font-medium">
-                        <span className="font-semibold text-white truncate max-w-[200px]">
-                          {short.channelTitle}
-                        </span>
-                        {short.durationLabel && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="font-mono tabular-nums">{short.durationLabel}</span>
-                          </>
-                        )}
-                        {viewsLabel && !isCompactLandscape && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="tabular-nums">{viewsLabel}</span>
-                          </>
-                        )}
-                      </div>
-
-                      <h2
-                        className={`font-display font-semibold text-white leading-snug ${
-                          isCompactLandscape
-                            ? 'text-sm line-clamp-1'
-                            : 'text-base sm:text-[17px] line-clamp-2'
-                        }`}
-                      >
-                        {short.title}
-                      </h2>
-
-                      {!isCompactLandscape && (
-                        <div className="flex items-center gap-1.5 text-xs text-zinc-300 font-medium">
-                          <span>{short.categoryLabel}</span>
-                          <span aria-hidden="true">·</span>
-                          <span>{short.doctrineLabel}</span>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Right-side thumb-zone actions */}
-                  <div
-                    data-no-swipe="true"
-                    className={`absolute z-30 flex items-center ${
-                      isCompactLandscape
-                        ? 'right-2.5 bottom-[54px] flex-row gap-1'
-                        : 'right-2.5 bottom-[86px] sm:bottom-[92px] flex-col gap-3'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onAudioUnlocked();
-                        onToggleSave(short.id);
-                      }}
-                      aria-label={isSaved ? 'Remover dos salvos' : 'Salvar vídeo'}
-                      className={`${
-                        isCompactLandscape ? 'w-10 h-10' : 'w-11 h-11'
-                      } rounded-full bg-transparent hover:bg-white/10 active:scale-95 text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)] flex items-center justify-center transition-all duration-150 cursor-pointer`}
-                    >
-                      <Bookmark
-                        className={`w-5 h-5 transition-transform duration-150 ${
-                          isSaved ? 'fill-current scale-110' : 'scale-100'
-                        }`}
-                        aria-hidden="true"
-                      />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onAudioUnlocked();
-                        onShare(short);
-                      }}
-                      aria-label="Compartilhar este vídeo"
-                      className={`${
-                        isCompactLandscape ? 'w-10 h-10' : 'w-11 h-11'
-                      } rounded-full bg-transparent hover:bg-white/10 active:scale-95 text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)] flex items-center justify-center transition-all duration-150 cursor-pointer`}
-                    >
-                      <Share2 className="w-5 h-5" aria-hidden="true" />
-                    </button>
-
-                    <a
-                      href={
-                        short.category === 'louvores' ||
-                        short.category === 'pregacoes' ||
-                        short.category === 'escola_sabatina' ||
-                        short.category === 'feliz7play'
-                          ? short.youtubeUrl
-                          : short.shortsUrl
-                      }
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={(e) => e.stopPropagation()}
-                      aria-label="Abrir vídeo no YouTube"
-                      className={`${
-                        isCompactLandscape ? 'w-10 h-10' : 'w-11 h-11'
-                      } rounded-full bg-transparent hover:bg-white/10 active:scale-95 text-white drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)] flex items-center justify-center transition-all duration-150`}
-                    >
-                      <ExternalLink className="w-4 h-4" aria-hidden="true" />
-                    </a>
-                  </div>
-                </>
-              )}
-            </article>
-            );
-          });
-        })()}
-        </div>
-      </div>
-
-      {/* Isolated interactive playback progress & seek bar (zero re-renders on feed) */}
-      <PlaybackProgressBar
-        visible={Boolean(activeShort && !hasError && !isCompactNativePip)}
-        activeVideoId={activeVideoId}
-        fallbackDuration={fallbackDuration}
-        playerReady={playerReady}
-        isPlaying={isPlaying}
-        hasError={hasError}
-        isCompactLandscape={isCompactLandscape}
-        getActivePlayer={getActivePlayer}
-        onAudioUnlocked={onAudioUnlocked}
-        clockHandleRef={clockHandleRef}
-      />
     </div>
   );
 });

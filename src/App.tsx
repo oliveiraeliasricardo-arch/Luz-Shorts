@@ -1,32 +1,31 @@
 import React, { Suspense, lazy, startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
-  ArrowLeft,
   Bell,
   BellRing,
-  Bookmark,
+  ChevronDown,
+  ChevronUp,
+  Maximize2,
   Search,
+  UserPlus,
   X,
 } from 'lucide-react';
 import { CrossSpinner } from './components/CrossSpinner';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { SearchBoxWithSuggestions } from './components/SearchBoxWithSuggestions';
 import { ShortsFeedStage } from './components/ShortsFeedStage';
 import { ShortsSidebar } from './components/ShortsSidebar';
+import { TikTokBottomNav, type TikTokNavTab } from './components/TikTokBottomNav';
+import { TikTokCommentsSheet } from './components/TikTokCommentsSheet';
+import { TikTokDiscoverView } from './components/TikTokDiscoverView';
+import { TikTokInboxView } from './components/TikTokInboxView';
+import {
+  TikTokChannelSheet,
+  TikTokUserProfileView,
+  type ProfileSubTab,
+} from './components/TikTokProfileView';
 import { TopBar } from './components/TopBar';
+import { useTikTokSocialState, formatHandle, getChannelKey } from './hooks/useTikTokSocialState';
 import { useVideoNotifications } from './hooks/useVideoNotifications';
-
-const RightQueuePanel = lazy(() =>
-  import('./components/RightQueuePanel').then((mod) => ({
-    default: mod.RightQueuePanel,
-  }))
-);
-
-const SearchResultsView = lazy(() =>
-  import('./components/SearchResultsView').then((mod) => ({
-    default: mod.SearchResultsView,
-  }))
-);
 
 const ShareModal = lazy(() =>
   import('./components/ShareModal').then((mod) => ({
@@ -83,6 +82,7 @@ const MAIN_ALL_CATEGORIES: ContentCategory[] = [
   'escola_sabatina',
   'louvores',
   'testemunhos',
+  'feliz7play',
 ];
 
 function createFeedRequestSeed(): { seed: number; randomOffset: number } {
@@ -765,6 +765,22 @@ export function App() {
   const [notifModalOpen, setNotifModalOpen] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const videoNotifications = useVideoNotifications(API_BASE_URL);
+  const social = useTikTokSocialState();
+  const [activeNavTab, setActiveNavTab] = useState<TikTokNavTab>('home');
+  const [feedTab, setFeedTab] = useState<'for_you' | 'following'>('for_you');
+  const [profileInitialTab, setProfileInitialTab] = useState<ProfileSubTab>('saved');
+  const [commentsTarget, setCommentsTarget] = useState<ChristianShort | null>(null);
+  const [channelTarget, setChannelTarget] = useState<{
+    channelId: string;
+    channelTitle: string;
+    avatarUrl?: string;
+  } | null>(null);
+  const [playbackRate, setPlaybackRate] = useState<number>(1);
+  const [cleanDisplayMode, setCleanDisplayMode] = useState<boolean>(false);
+  const [tiktokToast, setTiktokToast] = useState<string | null>(null);
+  const tiktokToastTimerRef = useRef<number | null>(null);
+  const pipTriggerRef = useRef<(() => void) | null>(null);
+  const stageItemsRef = useRef<ChristianShort[]>([]);
   const [exitConfirmVisible, setExitConfirmVisible] = useState(false);
   const [viewportOrientation, setViewportOrientation] = useState(() =>
     getViewportOrientationState()
@@ -1430,7 +1446,7 @@ export function App() {
             const curCat = activeCategoryRef.current;
             const nextVis =
               curCat === 'all'
-                ? merged.filter((i) => i.category !== 'feliz7play' || i.id === pinnedVideoIdRef.current)
+                ? merged
                 : curCat === 'salvos'
                 ? currentVisible
                 : merged.filter((i) => i.category === curCat);
@@ -1933,7 +1949,7 @@ export function App() {
       byCategory[item.category].push(item);
       if (isPinned) {
         todosItems.unshift(item);
-      } else if (allowFelizInSearch || item.category !== 'feliz7play') {
+      } else {
         todosItems.push(item);
       }
     }
@@ -1997,6 +2013,59 @@ export function App() {
   }, [activeCategory, filteredCatalog, prefetchedMetadataById]);
 
   visibleShortsRef.current = visibleShorts;
+
+  const commentCountsById = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const [videoId, list] of Object.entries(social.commentsByVideoId)) {
+      if (list && list.length > 0) counts[videoId] = list.length;
+    }
+    return counts;
+  }, [social.commentsByVideoId]);
+
+  const savedItemsList = useMemo(() => {
+    const out: ChristianShort[] = [];
+    const lookup = new Map<string, ChristianShort>();
+    for (const item of allShorts) {
+      lookup.set(item.id, item);
+    }
+    for (const id of savedIds) {
+      const item = savedShortsById[id] ?? lookup.get(id);
+      if (item) out.push(item);
+    }
+    return out;
+  }, [savedIds, savedShortsById, allShorts]);
+
+  const followingFeedItems = useMemo(() => {
+    if (social.followedKeysSet.size === 0) return [];
+    const seen = new Set<string>();
+    const combined: ChristianShort[] = [];
+    const pushIfFollowed = (item: ChristianShort) => {
+      if (seen.has(item.id)) return;
+      if (!social.followedKeysSet.has(getChannelKey(item))) return;
+      seen.add(item.id);
+      combined.push(item);
+    };
+    for (const item of allShorts) pushIfFollowed(item);
+    for (const item of savedItemsList) pushIfFollowed(item);
+    for (const item of social.watchHistory) pushIfFollowed(item);
+    return combined;
+  }, [social.followedKeysSet, allShorts, savedItemsList, social.watchHistory]);
+
+  const suggestedChannels = useMemo(() => {
+    const seenKeys = new Set<string>();
+    const list: ChristianShort[] = [];
+    for (const item of allShorts) {
+      const key = getChannelKey(item);
+      if (seenKeys.has(key) || social.followedKeysSet.has(key)) continue;
+      seenKeys.add(key);
+      list.push(item);
+      if (list.length >= 6) break;
+    }
+    return list;
+  }, [allShorts, social.followedKeysSet]);
+
+  const stageItems = feedTab === 'following' ? followingFeedItems : visibleShorts;
+  stageItemsRef.current = stageItems;
 
   const loadMoreShorts = useCallback(async () => {
     if (isLoadingMoreRef.current || loading || isRefreshing || activeCategory === 'salvos') {
@@ -2738,32 +2807,39 @@ export function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [scrollToIndex, shareTarget]);
 
-  const handleToggleSave = useCallback((shortId: string) => {
-    setSavedIds((prev) => {
-      const exists = prev.includes(shortId);
-      const nextIds = exists ? prev.filter((id) => id !== shortId) : [shortId, ...prev];
-      if (!exists) {
-        const found =
-          visibleShortsRef.current.find((i) => i.id === shortId) ??
-          allShortsRef.current.find((i) => i.id === shortId);
-        if (found) {
+  const handleToggleSave = useCallback(
+    (shortId: string) => {
+      const found =
+        stageItemsRef.current.find((i) => i.id === shortId) ??
+        visibleShortsRef.current.find((i) => i.id === shortId) ??
+        allShortsRef.current.find((i) => i.id === shortId) ??
+        savedShortsByIdRef.current[shortId];
+      const alreadySaved = savedIds.includes(shortId);
+      setSavedIds((prev) => {
+        const exists = prev.includes(shortId);
+        const nextIds = exists ? prev.filter((id) => id !== shortId) : [shortId, ...prev];
+        if (!exists && found) {
           setSavedShortsById((prevMap) => {
             const nextMap = { ...prevMap, [shortId]: found };
             writeSavedShortsSnapshot(nextMap, nextIds);
             return nextMap;
           });
+        } else if (exists) {
+          setSavedShortsById((prevMap) => {
+            const nextMap = { ...prevMap };
+            delete nextMap[shortId];
+            writeSavedShortsSnapshot(nextMap, nextIds);
+            return nextMap;
+          });
         }
-      } else {
-        setSavedShortsById((prevMap) => {
-          const nextMap = { ...prevMap };
-          delete nextMap[shortId];
-          writeSavedShortsSnapshot(nextMap, nextIds);
-          return nextMap;
-        });
+        return nextIds;
+      });
+      if (!alreadySaved && found) {
+        social.recordSaveActivity(found);
       }
-      return nextIds;
-    });
-  }, []);
+    },
+    [savedIds, social]
+  );
 
   const handleUnlockAudio = useCallback(() => {
     setAudioUnlocked(true);
@@ -2788,7 +2864,12 @@ export function App() {
     // After the slide transition settles, immediately remove all watched items earlier
     // in the queue so previously seen videos never reappear when swiping or switching feeds.
     let pruneTimer: number | null = null;
-    if (activeIndex >= 1 && activeCategory !== 'salvos') {
+    if (
+      activeNavTab === 'home' &&
+      feedTab === 'for_you' &&
+      activeIndex >= 1 &&
+      activeCategory !== 'salvos'
+    ) {
       const keepActiveId = activeShort.id;
       const dropIds = new Set(
         currentVisible
@@ -2996,6 +3077,7 @@ export function App() {
     setSearchQuery(clean);
     setSubmittedSearchQuery(clean);
     setSearchViewMode('results');
+    setActiveNavTab('discover');
     setSearchSubmitTick((t) => t + 1);
   }, []);
 
@@ -3092,9 +3174,222 @@ export function App() {
     setExitConfirmVisible(false);
   }, []);
 
+  const activeNavTabRef = useRef<TikTokNavTab>(activeNavTab);
+  const commentsTargetRef = useRef<ChristianShort | null>(commentsTarget);
+  const channelTargetRef = useRef(channelTarget);
+  activeNavTabRef.current = activeNavTab;
+  commentsTargetRef.current = commentsTarget;
+  channelTargetRef.current = channelTarget;
+
+  const showTiktokToast = useCallback((message: string) => {
+    setTiktokToast(message);
+    if (tiktokToastTimerRef.current) {
+      window.clearTimeout(tiktokToastTimerRef.current);
+    }
+    tiktokToastTimerRef.current = window.setTimeout(() => {
+      setTiktokToast(null);
+      tiktokToastTimerRef.current = null;
+    }, 2200);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (tiktokToastTimerRef.current) {
+        window.clearTimeout(tiktokToastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleToggleLike = useCallback(
+    (short: ChristianShort) => {
+      social.toggleLike(short);
+    },
+    [social]
+  );
+
+  const handleDoubleTapLike = useCallback(
+    (short: ChristianShort) => {
+      social.likeVideo(short);
+    },
+    [social]
+  );
+
+  const handleToggleRepost = useCallback(
+    (short: ChristianShort) => {
+      const wasReposted = social.repostedSet.has(short.id);
+      social.toggleRepost(short);
+      showTiktokToast(wasReposted ? 'Republicação removida' : 'Vídeo republicado no seu perfil');
+    },
+    [social, showTiktokToast]
+  );
+
+  const handleToggleFollow = useCallback(
+    (short: ChristianShort) => {
+      const wasFollowing = social.isFollowing(short);
+      social.toggleFollow(short);
+      showTiktokToast(
+        wasFollowing ? `Deixou de seguir ${short.channelTitle}` : `Seguindo ${short.channelTitle}`
+      );
+    },
+    [social, showTiktokToast]
+  );
+
+  const handleOpenComments = useCallback((short: ChristianShort) => {
+    setCommentsTarget(short);
+  }, []);
+
+  const handleOpenChannelFromShort = useCallback((short: ChristianShort) => {
+    setChannelTarget({
+      channelId: short.channelId,
+      channelTitle: short.channelTitle,
+      avatarUrl: short.thumbnailUrl,
+    });
+  }, []);
+
+  const handleSearchTag = useCallback(
+    (tag: string) => {
+      handleSubmitSearch(tag);
+    },
+    [handleSubmitSearch]
+  );
+
+  const handleNotInterested = useCallback(
+    (short: ChristianShort) => {
+      markShortSeen(short.id, short.title, short.category);
+      setAllShorts((prev) => {
+        const next = prev.filter((item) => item.id !== short.id);
+        allShortsRef.current = next;
+        return next;
+      });
+      setActiveIndex((prev) => Math.max(0, Math.min(prev, Math.max(0, stageItemsRef.current.length - 2))));
+      showTiktokToast('Vamos mostrar menos vídeos assim');
+    },
+    [markShortSeen, showTiktokToast]
+  );
+
+  const handleChangePlaybackRate = useCallback(
+    (rate: number) => {
+      setPlaybackRate(rate);
+      showTiktokToast(`Velocidade ${String(rate).replace('.', ',')}x`);
+    },
+    [showTiktokToast]
+  );
+
+  const handleToggleCleanDisplay = useCallback(() => {
+    setCleanDisplayMode((prev) => !prev);
+  }, []);
+
+  const handleOpenPipFromShare = useCallback(() => {
+    if (pipTriggerRef.current) {
+      pipTriggerRef.current();
+    } else {
+      showTiktokToast('Janela flutuante indisponível neste navegador');
+    }
+  }, [showTiktokToast]);
+
+  const handleJumpToShort = useCallback((short: ChristianShort) => {
+    setPinnedVideoId(short.id);
+    pinnedVideoIdRef.current = short.id;
+    setAllShorts((prev) => {
+      const rest = prev.filter((item) => item.id !== short.id);
+      const next = [short, ...rest];
+      allShortsRef.current = next;
+      return next;
+    });
+    setActiveCategory('all');
+    activeCategoryRef.current = 'all';
+    setFeedTab('for_you');
+    setActiveNavTab('home');
+    setSearchViewMode('player');
+    setCleanDisplayMode(false);
+    setAudioUnlocked(true);
+    setActiveIndex(0);
+    setChannelTarget(null);
+    setCommentsTarget(null);
+    if (feedRef.current) {
+      feedRef.current.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }, []);
+
+  const handleSelectActivityVideo = useCallback(
+    (videoId: string) => {
+      const found =
+        allShortsRef.current.find((i) => i.id === videoId) ??
+        savedShortsByIdRef.current[videoId] ??
+        social.likedItems.find((i) => i.id === videoId) ??
+        social.repostedItems.find((i) => i.id === videoId) ??
+        social.watchHistory.find((i) => i.id === videoId);
+      if (found) {
+        handleJumpToShort(found);
+      } else {
+        showTiktokToast('Vídeo não está mais no cache local');
+      }
+    },
+    [social.likedItems, social.repostedItems, social.watchHistory, handleJumpToShort, showTiktokToast]
+  );
+
+  const handleSelectForYou = useCallback(() => {
+    setActiveNavTab('home');
+    setFeedTab('for_you');
+    setActiveCategory('all');
+    activeCategoryRef.current = 'all';
+    setActiveIndex(0);
+    if (feedRef.current) feedRef.current.scrollTo({ top: 0, behavior: 'auto' });
+  }, []);
+
+  const handleSelectFollowing = useCallback(() => {
+    setActiveNavTab('home');
+    setFeedTab('following');
+    setActiveIndex(0);
+    if (feedRef.current) feedRef.current.scrollTo({ top: 0, behavior: 'auto' });
+  }, []);
+
+  const handleSelectDiscover = useCallback(() => {
+    setActiveNavTab('discover');
+  }, []);
+
+  const handleSelectSavedTab = useCallback(() => {
+    setProfileInitialTab('saved');
+    setActiveNavTab('profile');
+  }, []);
+
+  const handleSelectInbox = useCallback(() => {
+    setActiveNavTab('inbox');
+  }, []);
+
+  const handleSelectProfile = useCallback(() => {
+    setActiveNavTab('profile');
+  }, []);
+
+  const handleSelectBottomNav = useCallback(
+    (tab: TikTokNavTab) => {
+      if (tab === 'home' && activeNavTab === 'home') {
+        handleRefreshFeed();
+        return;
+      }
+      setActiveNavTab(tab);
+    },
+    [activeNavTab, handleRefreshFeed]
+  );
+
+  const handleStepStageByButton = useCallback((delta: -1 | 1) => {
+    setAudioUnlocked(true);
+    setActiveIndex((prev) =>
+      Math.max(0, Math.min(Math.max(0, stageItemsRef.current.length - 1), prev + delta))
+    );
+  }, []);
+
   const handleDeviceBack = useCallback((): 'handled' | 'exit' => {
     if (notifModalOpenRef.current) {
       setNotifModalOpen(false);
+      return 'handled';
+    }
+    if (commentsTargetRef.current) {
+      setCommentsTarget(null);
+      return 'handled';
+    }
+    if (channelTargetRef.current) {
+      setChannelTarget(null);
       return 'handled';
     }
     if (shareTargetRef.current) {
@@ -3105,8 +3400,8 @@ export function App() {
       setMobileSearchOpen(false);
       return 'handled';
     }
-    if (isSearchActiveRef.current && searchViewModeRef.current === 'player') {
-      setSearchViewMode('results');
+    if (activeNavTabRef.current !== 'home') {
+      setActiveNavTab('home');
       return 'handled';
     }
     if (isSearchActiveRef.current && searchViewModeRef.current === 'results') {
@@ -3236,9 +3531,19 @@ export function App() {
     armBrowserBackGuard,
   ]);
 
-  const handleVideoPlaybackStarted = useCallback((videoId: string) => {
-    playbackSettledVideoIdRef.current = videoId;
-  }, []);
+  const handleVideoPlaybackStarted = useCallback(
+    (videoId: string) => {
+      playbackSettledVideoIdRef.current = videoId;
+      const played =
+        stageItemsRef.current.find((i) => i.id === videoId) ??
+        allShortsRef.current.find((i) => i.id === videoId) ??
+        savedShortsByIdRef.current[videoId];
+      if (played) {
+        social.recordHistory(played);
+      }
+    },
+    [social]
+  );
 
   const handlePrefetchShort = useCallback(
     (short: ChristianShort) => {
@@ -3546,21 +3851,33 @@ export function App() {
     handleStepCategory,
   ]);
 
+  const profileInitial = (social.userProfile.displayName.trim()[0] || 'V').toUpperCase();
+  const stageIsFollowingEmpty = feedTab === 'following' && followingFeedItems.length === 0;
+  const effectiveStageEmpty =
+    feedTab === 'following' ? stageIsFollowingEmpty : stageShowsEmptyContainer;
+
   return (
     <div
       className={
         isNativePipMode
           ? 'h-[100dvh] w-screen bg-black text-zinc-100 overflow-hidden'
-          : isCompactLandscape
-          ? 'h-[100dvh] max-h-[100dvh] flex flex-col bg-black text-zinc-100 overflow-hidden safe-pb w-full max-w-full'
-          : 'h-[100dvh] max-h-[100dvh] lg:h-auto lg:max-h-none lg:min-h-screen flex flex-col bg-black text-zinc-100 overflow-hidden lg:overflow-visible safe-pb lg:pb-0 w-full max-w-full'
+          : 'h-[100dvh] max-h-[100dvh] lg:h-[100dvh] lg:max-h-[100dvh] flex flex-col bg-black text-zinc-100 overflow-hidden w-full max-w-full'
       }
     >
-      {!isNativePipMode && !isCompactLandscape && (
+      {!isNativePipMode && !isCompactLandscape && !cleanDisplayMode && (
         <TopBar
-          activeCategory={activeCategory}
-          onSelectCategory={handleSelectCategory}
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          onSearchSubmit={handleSubmitSearch}
+          onClearSearch={handleClearSearch}
+          catalogShorts={allShorts}
+          apiBaseUrl={API_BASE_URL}
+          isSearching={isSearching}
           notificationsEnabled={videoNotifications.isSubscribed}
+          profileInitial={profileInitial}
+          onGoHome={handleSelectForYou}
+          onOpenInbox={handleSelectInbox}
+          onOpenProfile={handleSelectProfile}
           onOpenNotifications={() => {
             videoNotifications.clearFeedback();
             setNotifModalOpen(true);
@@ -3568,173 +3885,35 @@ export function App() {
         />
       )}
 
-      {/* Unified compact single-line bar for mobile portrait & compact landscape (stays <= 15% sticky height cap) */}
-      {!isNativePipMode && (
-        <div
-          className={`${
-            isCompactLandscape ? 'flex h-10' : 'lg:hidden flex h-11'
-          } shrink-0 z-30 bg-black/65 backdrop-blur-md border-b border-white/[0.06] px-3 items-center gap-2 safe-px`}
-        >
-        {mobileSearchOpen ? (
-          <div className="gracaplay-view-enter flex items-center gap-1.5 w-full">
-            <button
-              type="button"
-              onClick={handleCloseMobileSearch}
-              aria-label="Voltar às categorias"
-              className="w-8 h-8 rounded-lg flex items-center justify-center text-zinc-400 hover:text-white active:scale-95 transition-all shrink-0 cursor-pointer"
-            >
-              <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-            </button>
-            <div className="flex-1 min-w-0">
-              <SearchBoxWithSuggestions
-                value={searchQuery}
-                onChange={setSearchQuery}
-                onSubmit={handleSubmitSearch}
-                onClear={handleClearSearch}
-                catalogShorts={allShorts}
-                apiBaseUrl={API_BASE_URL}
-                isSearching={isSearching}
-                autoFocus
-                compact
-                placeholder="Pesquisar no YouTube..."
-              />
-            </div>
-          </div>
-        ) : (
-          <>
-            {isCompactLandscape && (
-              <a
-                href="/"
-                onClick={(e) => {
-                  e.preventDefault();
-                  handleSelectCategory('all');
-                }}
-                className="flex items-center gap-1.5 text-sm font-display font-bold tracking-tight text-white whitespace-nowrap shrink-0 pr-1"
-              >
-                <span className="w-6 h-6 rounded-md bg-zinc-900 border border-zinc-700/90 text-white flex items-center justify-center shrink-0">
-                  <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 fill-current translate-x-[0.5px]" aria-hidden="true">
-                    <path d="M8 5.5v13l10-6.5-10-6.5z" />
-                  </svg>
-                </span>
-                <span className="gracaplay-wordmark">GraçaPlay</span>
-              </a>
-            )}
-            <button
-              type="button"
-              onClick={handleOpenMobileSearch}
-              aria-label="Pesquisar vídeos"
-              className="w-8 h-8 rounded-lg flex items-center justify-center text-zinc-300 hover:text-white hover:bg-white/[0.06] active:scale-95 shrink-0 transition-all cursor-pointer"
-            >
-              <Search className="w-4 h-4" aria-hidden="true" />
-            </button>
-            {isSearchActive && searchViewMode === 'player' ? (
-              <div className="gracaplay-view-enter flex items-center justify-between gap-2 flex-1 min-w-0">
-                <button
-                  type="button"
-                  onClick={handleShowSearchResultsView}
-                  className="flex items-center gap-1.5 min-w-0 text-xs font-semibold text-white bg-white/[0.06] hover:bg-white/[0.1] border border-white/[0.08] px-2.5 py-1.5 rounded-lg active:scale-[0.98] transition-all cursor-pointer"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span className="truncate">Resultados: “{submittedSearchQuery}”</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleClearSearch}
-                  aria-label="Fechar pesquisa"
-                  className="w-8 h-8 rounded-lg flex items-center justify-center text-zinc-400 hover:text-white active:scale-95 shrink-0 transition-all cursor-pointer"
-                >
-                  <X className="w-4 h-4" aria-hidden="true" />
-                </button>
-              </div>
-            ) : (
-              <div
-                ref={mobileFilterStripRef}
-                className="relative flex items-center gap-1 overflow-x-auto no-scrollbar scroll-smooth flex-1 min-w-0 h-full"
-              >
-                {MOBILE_FILTERS.map((cat) => {
-                  const isActive = activeCategory === cat.id;
-                  return (
-                    <button
-                      key={cat.id}
-                      ref={(el) => {
-                        mobileFilterTabRefs.current[cat.id] = el;
-                      }}
-                      type="button"
-                      onClick={() => handleSelectCategory(cat.id)}
-                      className={`relative h-full px-2.5 flex items-center text-xs bg-transparent whitespace-nowrap shrink-0 active:scale-95 transition-colors duration-150 cursor-pointer ${
-                        isActive
-                          ? 'text-white font-semibold'
-                          : 'text-zinc-400 font-medium hover:text-zinc-100'
-                      }`}
-                    >
-                      <span>{cat.label}</span>
-                    </button>
-                  );
-                })}
-                <span
-                  ref={mobileFilterIndicatorRef}
-                  aria-hidden="true"
-                  className="pointer-events-none absolute left-0 bottom-0 h-0.5 w-px origin-left bg-white will-change-transform opacity-0"
-                />
-              </div>
-            )}
-            {isCompactLandscape && (
-              <button
-                type="button"
-                onClick={() => {
-                  videoNotifications.clearFeedback();
-                  setNotifModalOpen(true);
-                }}
-                aria-label={
-                  videoNotifications.isSubscribed
-                    ? 'Notificações de novos vídeos ativadas'
-                    : 'Ativar notificações de novos vídeos'
-                }
-                className={`w-8 h-8 rounded-lg flex items-center justify-center border shrink-0 transition-colors cursor-pointer ${
-                  videoNotifications.isSubscribed
-                    ? 'border-white/25 bg-white/10 text-white'
-                    : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:text-white'
-                }`}
-              >
-                {videoNotifications.isSubscribed ? (
-                  <BellRing className="w-4 h-4" aria-hidden="true" />
-                ) : (
-                  <Bell className="w-4 h-4" aria-hidden="true" />
-                )}
-              </button>
-            )}
-          </>
-        )}
-        </div>
-      )}
-
-      {/* Main 3-Column Studio Workspace on Desktop / Exact Viewport Feed on Mobile & Landscape */}
+      {/* Main TikTok Workspace */}
       <main
         className={
           isNativePipMode
             ? 'fixed inset-0 z-50 bg-black flex items-stretch justify-center overflow-hidden'
             : isCompactLandscape
             ? 'flex-1 min-h-0 overflow-hidden w-full mx-auto px-2 py-1 flex items-center justify-center safe-px'
-            : 'flex-1 min-h-0 overflow-hidden lg:overflow-visible max-w-[1360px] w-full mx-auto lg:px-6 lg:py-6 flex items-stretch lg:items-start justify-center lg:gap-8'
+            : activeNavTab === 'home'
+            ? cleanDisplayMode
+              ? 'relative flex-1 min-h-0 overflow-hidden w-full flex items-stretch justify-center'
+              : 'relative flex-1 min-h-0 overflow-hidden w-full flex items-stretch justify-center pb-[calc(54px+env(safe-area-inset-bottom,0px))] lg:pb-0'
+            : 'relative flex-1 min-h-0 overflow-y-auto w-full flex items-stretch justify-center pb-[calc(54px+env(safe-area-inset-bottom,0px))] lg:pb-0'
         }
       >
-        {!isNarrowScreen && !isNativePipMode && !isCompactLandscape && (
+        {!isNarrowScreen && !isNativePipMode && !isCompactLandscape && !cleanDisplayMode && (
           <ShortsSidebar
-            activeCategory={activeCategory}
-            searchQuery={searchQuery}
-            onSearchChange={setSearchQuery}
-            onSearchSubmit={handleSubmitSearch}
-            onClearSearch={handleClearSearch}
-            catalogShorts={allShorts}
-            apiBaseUrl={API_BASE_URL}
-            isSearching={isSearching}
-            onSelectCategory={handleSelectCategory}
-            categoryCounts={categoryCounts}
-            totalCount={todosFeedCount}
+            activeNavTab={activeNavTab}
+            feedTab={feedTab}
+            savedActive={activeNavTab === 'profile' && profileInitialTab === 'saved'}
+            followedChannels={social.followedChannels}
             savedCount={savedIds.length}
-            sourceMode={sourceMode}
-            apiKeyConfigured={apiKeyConfigured}
             notificationsEnabled={videoNotifications.isSubscribed}
+            onSelectForYou={handleSelectForYou}
+            onSelectFollowing={handleSelectFollowing}
+            onSelectDiscover={handleSelectDiscover}
+            onSelectSaved={handleSelectSavedTab}
+            onSelectInbox={handleSelectInbox}
+            onSelectProfile={handleSelectProfile}
+            onOpenChannel={(ch) => setChannelTarget(ch)}
             onOpenNotifications={() => {
               videoNotifications.clearFeedback();
               setNotifModalOpen(true);
@@ -3742,83 +3921,158 @@ export function App() {
           />
         )}
 
-        {showingSearchResults && !isNativePipMode ? (
-          <Suspense
-            fallback={
-              <div className="flex-1 w-full min-h-[260px] flex flex-col items-center justify-center gap-3 text-zinc-300 px-6 text-center">
-                <CrossSpinner className="w-7 h-7 text-white" />
-                <p className="text-sm font-medium">Carregando resultados...</p>
-              </div>
-            }
-          >
-            <SearchResultsView
-              query={submittedSearchQuery}
-              items={visibleShorts}
-              activeCategory={activeCategory}
-              categoryCounts={categoryCounts}
-              todosCount={todosFeedCount}
+        {activeNavTab === 'discover' && !isNativePipMode ? (
+          <div className="flex-1 min-w-0 w-full h-full overflow-y-auto">
+            <TikTokDiscoverView
+              searchQuery={searchQuery}
+              submittedQuery={submittedSearchQuery}
+              onSearchChange={setSearchQuery}
+              onSearchSubmit={handleSubmitSearch}
+              onClearSearch={handleClearSearch}
+              catalogShorts={allShorts}
+              searchResultShorts={remoteSearchShorts ?? visibleShorts}
+              apiBaseUrl={API_BASE_URL}
               isSearching={isSearching}
               isLoadingMore={isLoadingMore}
-              hasMore={searchHasMore}
-              onSelectCategory={handleSelectCategory}
-              onSelectVideo={handleSelectSearchVideo}
-              onPrefetchVideo={handlePrefetchShort}
+              hasMore={isSearchActive ? searchHasMore : hasMoreByCategory.all ?? true}
               onLoadMore={loadMoreShorts}
-              onExitSearch={handleClearSearch}
+              onSelectVideo={handleJumpToShort}
             />
-          </Suspense>
+          </div>
+        ) : activeNavTab === 'inbox' && !isNativePipMode ? (
+          <div className="flex-1 min-w-0 w-full h-full overflow-y-auto">
+            <TikTokInboxView
+              notificationsEnabled={videoNotifications.isSubscribed}
+              onOpenNotifications={() => {
+                videoNotifications.clearFeedback();
+                setNotifModalOpen(true);
+              }}
+              followedChannels={social.followedChannels}
+              activityFeed={social.activityFeed}
+              onClearActivity={social.clearActivity}
+              onOpenChannel={(ch) => setChannelTarget(ch)}
+              onSelectActivityVideo={handleSelectActivityVideo}
+            />
+          </div>
+        ) : activeNavTab === 'profile' && !isNativePipMode ? (
+          <div className="flex-1 min-w-0 w-full h-full overflow-y-auto">
+            <TikTokUserProfileView
+              key={profileInitialTab}
+              profile={social.userProfile}
+              initialTab={profileInitialTab}
+              savedItems={savedItemsList}
+              repostedItems={social.repostedItems}
+              likedItems={social.likedItems}
+              watchHistory={social.watchHistory}
+              followedChannels={social.followedChannels}
+              onUpdateProfile={social.updateProfile}
+              onSelectVideo={handleJumpToShort}
+              onOpenChannel={(ch) => setChannelTarget(ch)}
+              onClearHistory={social.clearHistory}
+              onOpenNotifications={() => {
+                videoNotifications.clearFeedback();
+                setNotifModalOpen(true);
+              }}
+            />
+          </div>
         ) : (
-          <>
-            {/* Center Shorts / Horizontal Cinema Stage */}
-            <section
-              aria-label={
-                isHorizontalMode
-                  ? 'Reprodutor horizontal de vídeos cristãos'
-                  : 'Reprodutor vertical de vídeos cristãos'
-              }
-              className="w-full h-full min-h-0 lg:h-auto lg:w-auto flex-1 flex flex-col items-center justify-center gap-2.5"
-            >
-              {isSearchActive && !isNativePipMode && !isCompactLandscape && (
-                <div
-                  className={`hidden lg:flex w-full items-center justify-between gap-2 px-1 ${
-                    isHorizontalMode ? 'max-w-[860px]' : 'max-w-[438px]'
-                  }`}
+          <section
+            aria-label={
+              isHorizontalMode
+                ? 'Reprodutor horizontal de vídeos cristãos'
+                : 'Reprodutor vertical de vídeos cristãos'
+            }
+            className={`relative flex-1 min-w-0 w-full h-full flex flex-col items-center justify-center ${
+              cleanDisplayMode ? 'p-0' : 'lg:py-2.5 lg:px-5'
+            }`}
+          >
+            {/* Mobile transparent edge-hugging top bar: Bell | Seguindo · Para você | Search + Fullscreen */}
+            {!isNativePipMode && !isCompactLandscape && !cleanDisplayMode && (
+              <div className="lg:hidden pointer-events-none absolute top-0 inset-x-0 z-30 pt-[max(env(safe-area-inset-top,0px),6px)] px-3 pb-4 bg-gradient-to-b from-black/75 via-black/30 to-transparent flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    videoNotifications.clearFeedback();
+                    setNotifModalOpen(true);
+                  }}
+                  aria-label="Notificações"
+                  className="pointer-events-auto relative w-8 h-8 rounded-full flex items-center justify-center text-white/95 hover:bg-white/15 active:scale-95 transition-all cursor-pointer"
                 >
+                  {videoNotifications.isSubscribed ? (
+                    <BellRing className="w-4.5 h-4.5 drop-shadow" aria-hidden="true" />
+                  ) : (
+                    <Bell className="w-4.5 h-4.5 drop-shadow" aria-hidden="true" />
+                  )}
+                </button>
+
+                <div className="pointer-events-auto flex items-center gap-4">
                   <button
                     type="button"
-                    onClick={handleShowSearchResultsView}
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-zinc-200 hover:text-white bg-zinc-950 border border-zinc-800 px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
+                    onClick={handleSelectFollowing}
+                    className={`relative pb-0.5 text-[14.5px] tracking-tight drop-shadow transition-colors cursor-pointer ${
+                      feedTab === 'following'
+                        ? 'text-white font-bold'
+                        : 'text-white/65 font-semibold hover:text-white'
+                    }`}
                   >
-                    <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span className="truncate max-w-[260px]">
-                      Resultados para “{submittedSearchQuery}”
-                    </span>
+                    <span>Seguindo</span>
+                    {feedTab === 'following' && (
+                      <span className="absolute left-1/2 -translate-x-1/2 bottom-0 w-6 h-[2.5px] rounded-full bg-white" />
+                    )}
                   </button>
                   <button
                     type="button"
-                    onClick={handleClearSearch}
-                    className="inline-flex items-center gap-1 text-xs text-zinc-400 hover:text-white px-2 py-1.5 rounded-lg transition-colors cursor-pointer"
+                    onClick={handleSelectForYou}
+                    className={`relative pb-0.5 text-[14.5px] tracking-tight drop-shadow transition-colors cursor-pointer ${
+                      feedTab === 'for_you'
+                        ? 'text-white font-bold'
+                        : 'text-white/65 font-semibold hover:text-white'
+                    }`}
                   >
-                    <X className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Limpar busca</span>
+                    <span>Para você</span>
+                    {feedTab === 'for_you' && (
+                      <span className="absolute left-1/2 -translate-x-1/2 bottom-0 w-6 h-[2.5px] rounded-full bg-white" />
+                    )}
                   </button>
                 </div>
-              )}
 
+                <div className="pointer-events-auto flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={handleSelectDiscover}
+                    aria-label="Pesquisar vídeos"
+                    className="w-8 h-8 rounded-full flex items-center justify-center text-white/95 hover:bg-white/15 active:scale-95 transition-all cursor-pointer"
+                  >
+                    <Search className="w-4.5 h-4.5 drop-shadow" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleToggleCleanDisplay}
+                    aria-label="Tela cheia"
+                    title="Tela cheia"
+                    className="w-8 h-8 rounded-full flex items-center justify-center text-white/95 hover:bg-white/15 active:scale-95 transition-all cursor-pointer"
+                  >
+                    <Maximize2 className="w-4 h-4 drop-shadow" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="relative flex-1 min-h-0 w-full flex items-center justify-center gap-4 lg:gap-5">
               <div
                 className={
-                  isNativePipMode
+                  isNativePipMode || cleanDisplayMode
                     ? 'w-full h-full bg-black overflow-hidden relative'
                     : isCompactLandscape
+                    ? 'w-full h-full max-w-[920px] max-h-full relative'
+                    : effectiveStageEmpty
                     ? isHorizontalMode
-                      ? 'w-full max-w-[min(100%,calc((100dvh-3.25rem)*16/9))] aspect-video max-h-full bg-black rounded-xl overflow-hidden shadow-2xl border border-white/[0.08] relative'
-                      : 'h-full max-h-full w-auto aspect-[9/16] max-w-full bg-black rounded-xl overflow-hidden shadow-2xl border border-white/[0.08] relative'
-                    : isHorizontalMode
-                    ? 'w-full max-w-[min(860px,calc((100dvh-10rem)*16/9))] aspect-video max-h-full bg-black rounded-xl lg:rounded-2xl overflow-hidden shadow-2xl border border-zinc-800/90 relative'
-                    : 'w-full h-full lg:w-auto lg:aspect-[9/16] lg:max-w-[438px] lg:h-[calc(100vh-8.75rem)] lg:max-h-[760px] bg-black lg:rounded-2xl overflow-hidden shadow-2xl border-0 lg:border lg:border-zinc-800/90 relative'
+                      ? 'w-full max-w-[min(860px,calc((100dvh-11rem)*16/9))] aspect-video max-h-full bg-black rounded-xl lg:rounded-2xl overflow-hidden shadow-2xl border border-white/[0.08] relative'
+                      : 'w-full h-full lg:w-[440px] xl:w-[480px] lg:h-full lg:max-h-[820px] bg-black lg:rounded-2xl overflow-hidden shadow-2xl border-0 lg:border lg:border-white/[0.08] relative'
+                    : 'w-full h-full lg:w-auto lg:h-full lg:max-h-[860px] relative'
                 }
               >
-                {stageShowsEmptyContainer ? (
+                {effectiveStageEmpty ? (
                   <div
                     ref={emptyStageRef}
                     className="relative w-full h-full overflow-hidden touch-none select-none"
@@ -3827,117 +4081,203 @@ export function App() {
                       ref={emptyTrackRef}
                       className="w-full h-full will-change-transform transition-transform duration-[150ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
                     >
-                      {loading ? (
+                      {stageIsFollowingEmpty ? (
+                        <div className="w-full h-full flex flex-col items-center justify-center gap-5 px-6 text-center bg-black">
+                          <div className="w-16 h-16 rounded-full bg-[#161823] border border-white/10 flex items-center justify-center">
+                            <UserPlus className="w-7 h-7 text-white" aria-hidden="true" />
+                          </div>
+                          <div className="space-y-1.5 max-w-[280px]">
+                            <h2 className="text-base font-bold text-white">Siga canais cristãos</h2>
+                            <p className="text-xs text-zinc-400">
+                              Quando você seguir canais no Para você, os vídeos deles aparecem aqui.
+                            </p>
+                          </div>
+                          {suggestedChannels.length > 0 && (
+                            <div className="w-full max-w-[300px] space-y-2.5 text-left">
+                              {suggestedChannels.slice(0, 4).map((sample) => (
+                                <div
+                                  key={getChannelKey(sample)}
+                                  className="flex items-center gap-3 p-2 rounded-xl bg-[#121212] border border-white/[0.06]"
+                                >
+                                  <img
+                                    src={sample.thumbnailUrl}
+                                    alt={sample.channelTitle}
+                                    referrerPolicy="no-referrer"
+                                    className="w-10 h-10 rounded-full object-cover shrink-0 border border-white/15"
+                                  />
+                                  <div className="flex-1 min-w-0">
+                                    <p className="text-xs font-bold text-white truncate">
+                                      {sample.channelTitle}
+                                    </p>
+                                    <p className="text-[11px] text-zinc-500 truncate">
+                                      {formatHandle(sample.channelTitle)}
+                                    </p>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleFollow(sample)}
+                                    className="px-3.5 py-1.5 rounded-md bg-[#FE2C55] hover:bg-[#e5264c] text-xs font-bold text-white shrink-0 active:scale-95 transition-all cursor-pointer"
+                                  >
+                                    Seguir
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            onClick={handleSelectForYou}
+                            className="px-5 py-2 rounded-lg bg-white text-black text-xs font-bold hover:bg-zinc-200 transition-colors cursor-pointer"
+                          >
+                            Voltar para Para você
+                          </button>
+                        </div>
+                      ) : loading ? (
                         <div className="w-full h-full flex flex-col items-center justify-center gap-3 text-zinc-300 px-6 text-center">
                           <CrossSpinner className="w-7 h-7 text-white" />
                           <p className="text-sm font-medium">
                             Carregando vídeos cristãos selecionados...
                           </p>
                         </div>
-                      ) : error && visibleShorts.length === 0 ? (
+                      ) : error && stageItems.length === 0 ? (
                         <div className="w-full h-full flex flex-col items-center justify-center gap-4 text-white px-8 text-center">
                           <AlertCircle className="w-8 h-8 text-amber-400" aria-hidden="true" />
                           <p className="text-sm text-zinc-300">{error}</p>
                           <button
                             type="button"
                             onClick={handleRefreshFeed}
-                            className="px-4 py-2.5 rounded-xl bg-white hover:bg-zinc-200 text-xs font-semibold text-black transition-colors cursor-pointer"
+                            className="px-4 py-2.5 rounded-lg bg-[#FE2C55] hover:bg-[#e5264c] text-xs font-bold text-white transition-colors cursor-pointer"
                           >
                             Tentar novamente
                           </button>
                         </div>
-                      ) : isSearching || isRefreshing || (isLoadingMore && visibleShorts.length === 0) ? (
+                      ) : (
                         <div className="w-full h-full flex flex-col items-center justify-center gap-3 text-zinc-300 px-6 text-center">
                           <CrossSpinner className="w-7 h-7 text-white" />
-                          <p className="text-sm font-medium">
-                            {isSearching
-                              ? 'Buscando vídeos no YouTube...'
-                              : 'Carregando vídeos selecionados...'}
-                          </p>
-                        </div>
-                      ) : (
-                        <div className="w-full h-full flex flex-col items-center justify-center gap-3 text-white px-8 text-center">
-                          <Bookmark className="w-8 h-8 text-zinc-500" aria-hidden="true" />
-                          <p className="text-sm font-medium text-zinc-300">
-                            {activeCategory === 'salvos'
-                              ? 'Você ainda não salvou nenhum vídeo.'
-                              : 'Nenhum vídeo encontrado para este filtro.'}
-                          </p>
-                          <button
-                            type="button"
-                            onClick={handleResetToAllVideos}
-                            className="px-4 py-2 rounded-xl bg-white hover:bg-zinc-200 text-xs font-semibold text-black transition-colors cursor-pointer"
-                          >
-                            Ver todos os vídeos
-                          </button>
+                          <p className="text-sm font-medium">Buscando novos vídeos...</p>
                         </div>
                       )}
                     </div>
                   </div>
                 ) : (
                   <ShortsFeedStage
-                    items={visibleShorts}
-                    activeIndex={activeIndex}
+                    items={stageItems}
+                    activeIndex={Math.min(activeIndex, Math.max(0, stageItems.length - 1))}
                     audioUnlocked={audioUnlocked}
                     autoAdvance={autoAdvance}
                     isRefreshing={isRefreshing}
                     isNativePipActive={isNativePipMode}
                     isHorizontalMode={isHorizontalMode}
                     isCompactLandscape={useCompactStageHud}
-                    prevCategoryLabel={categoryNavigation.prevItem?.label ?? null}
-                    nextCategoryLabel={categoryNavigation.nextItem?.label ?? null}
+                    prevCategoryLabel={null}
+                    nextCategoryLabel={null}
                     savedSet={savedSet}
+                    likedSet={social.likedSet}
+                    repostedSet={social.repostedSet}
+                    followedKeysSet={social.followedKeysSet}
+                    commentCountsById={commentCountsById}
+                    playbackRate={playbackRate}
+                    cleanDisplayMode={cleanDisplayMode}
+                    onEnterCleanDisplay={() => setCleanDisplayMode(true)}
+                    onExitCleanDisplay={() => setCleanDisplayMode(false)}
                     feedRef={feedRef}
                     onActiveIndexChange={setActiveIndex}
                     onAudioUnlocked={handleUnlockAudio}
                     onToggleSave={handleToggleSave}
+                    onToggleLike={handleToggleLike}
+                    onDoubleTapLike={handleDoubleTapLike}
+                    onToggleFollow={handleToggleFollow}
+                    onOpenComments={handleOpenComments}
+                    onOpenChannel={handleOpenChannelFromShort}
+                    onSearchTag={handleSearchTag}
                     onShare={handleOpenShareModal}
                     onRefresh={handleRefreshFeed}
                     onEnded={handleVideoEnded}
                     onUnplayableVideo={handleUnplayableVideo}
-                    onStepCategory={handleStepCategory}
                     onVideoPlaybackStarted={handleVideoPlaybackStarted}
+                    pipTriggerRef={pipTriggerRef}
                   />
                 )}
               </div>
-            </section>
 
-            {!isNarrowScreen && !isNativePipMode && !isCompactLandscape && !isHorizontalMode && (
-              <Suspense
-                fallback={
-                  <aside
-                    aria-hidden="true"
-                    className="hidden xl:block w-72 shrink-0 h-[calc(100vh-8.75rem)] max-h-[760px]"
-                  />
-                }
-              >
-                <RightQueuePanel
-                  items={visibleShorts}
-                  activeIndex={activeIndex}
-                  autoAdvance={autoAdvance}
-                  isRefreshing={isRefreshing}
-                  onToggleAutoAdvance={handleToggleAutoAdvance}
-                  onPrev={handlePrevShort}
-                  onNext={handleNextShort}
-                  onSelectIndex={scrollToIndex}
-                  onPrefetchVideo={handlePrefetchShort}
-                  onShare={handleOpenShareModal}
-                  onRefresh={handleRefreshFeed}
-                />
-              </Suspense>
-            )}
-          </>
+              {/* Desktop TikTok floating circular Up/Down navigation buttons */}
+              {!isNativePipMode && !isCompactLandscape && !cleanDisplayMode && !effectiveStageEmpty && (
+                <div className="hidden lg:flex flex-col items-center gap-3 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleStepStageByButton(-1)}
+                    disabled={activeIndex <= 0}
+                    aria-label="Vídeo anterior"
+                    className="w-11 h-11 rounded-full bg-[#1f1f23] hover:bg-[#2a2a30] disabled:opacity-35 disabled:hover:bg-[#1f1f23] text-white flex items-center justify-center transition-all active:scale-95 cursor-pointer disabled:cursor-default"
+                  >
+                    <ChevronUp className="w-6 h-6" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleStepStageByButton(1)}
+                    disabled={activeIndex >= stageItems.length - 1}
+                    aria-label="Próximo vídeo"
+                    className="w-11 h-11 rounded-full bg-[#1f1f23] hover:bg-[#2a2a30] disabled:opacity-35 disabled:hover:bg-[#1f1f23] text-white flex items-center justify-center transition-all active:scale-95 cursor-pointer disabled:cursor-default"
+                  >
+                    <ChevronDown className="w-6 h-6" aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+            </div>
+          </section>
         )}
       </main>
 
+      {!isNativePipMode && !isCompactLandscape && !cleanDisplayMode && (
+        <TikTokBottomNav
+          activeTab={activeNavTab}
+          onSelectTab={handleSelectBottomNav}
+          hasInboxDot={social.activityFeed.length > 0}
+        />
+      )}
+
       {!isNativePipMode && (
         <>
+          <TikTokCommentsSheet
+            short={commentsTarget}
+            isOpen={Boolean(commentsTarget)}
+            comments={commentsTarget ? social.commentsByVideoId[commentsTarget.id] ?? [] : []}
+            onClose={() => setCommentsTarget(null)}
+            onAddComment={social.addComment}
+            onDeleteComment={social.deleteComment}
+            onToggleCommentLike={social.toggleCommentLike}
+          />
+
+          <TikTokChannelSheet
+            channel={channelTarget}
+            allShorts={allShorts}
+            isFollowing={
+              channelTarget
+                ? social.followedKeysSet.has(getChannelKey(channelTarget))
+                : false
+            }
+            onToggleFollow={handleToggleFollow}
+            onSelectVideo={handleJumpToShort}
+            onClose={() => setChannelTarget(null)}
+          />
+
           <Suspense fallback={null}>
             {shareTarget && (
               <ShareModal
                 short={shareTarget}
                 isOpen={Boolean(shareTarget)}
                 onClose={handleCloseShareModal}
+                isReposted={social.repostedSet.has(shareTarget.id)}
+                onToggleRepost={handleToggleRepost}
+                onNotInterested={handleNotInterested}
+                playbackRate={playbackRate}
+                onChangePlaybackRate={handleChangePlaybackRate}
+                cleanDisplayMode={cleanDisplayMode}
+                onToggleCleanDisplay={handleToggleCleanDisplay}
+                autoAdvance={autoAdvance}
+                onToggleAutoAdvance={handleToggleAutoAdvance}
+                onOpenSound={handleOpenChannelFromShort}
+                onOpenPip={handleOpenPipFromShare}
               />
             )}
             {notifModalOpen && (
@@ -3967,6 +4307,18 @@ export function App() {
               />
             )}
           </Suspense>
+
+          {tiktokToast && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="gracaplay-toast-enter pointer-events-none fixed bottom-20 lg:bottom-8 left-1/2 -translate-x-1/2 z-50 safe-pb"
+            >
+              <div className="px-4 py-2 rounded-lg bg-[#161823]/95 backdrop-blur-md border border-white/15 text-xs font-semibold text-white shadow-2xl whitespace-nowrap">
+                {tiktokToast}
+              </div>
+            </div>
+          )}
 
           {exitConfirmVisible && (
             <div

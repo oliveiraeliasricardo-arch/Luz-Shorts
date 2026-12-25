@@ -1,18 +1,63 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Copy, ExternalLink, MessageCircle, Send, Share2, X } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  Disc3,
+  ExternalLink,
+  EyeOff,
+  FastForward,
+  Gauge,
+  HeartCrack,
+  MessageCircle,
+  PictureInPicture2,
+  Repeat2,
+  Send,
+  Share2,
+  X,
+} from 'lucide-react';
 import type { ChristianShort } from '../types/shorts';
 
 interface ShareModalProps {
   short: ChristianShort | null;
   isOpen: boolean;
   onClose: () => void;
+  isReposted?: boolean;
+  onToggleRepost?: (short: ChristianShort) => void;
+  onNotInterested?: (short: ChristianShort) => void;
+  playbackRate?: number;
+  onChangePlaybackRate?: (rate: number) => void;
+  cleanDisplayMode?: boolean;
+  onToggleCleanDisplay?: () => void;
+  autoAdvance?: boolean;
+  onToggleAutoAdvance?: () => void;
+  onOpenSound?: (short: ChristianShort) => void;
+  onOpenPip?: () => void;
 }
 
-export const ShareModal: React.FC<ShareModalProps> = ({ short, isOpen, onClose }) => {
+const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+
+export const ShareModal: React.FC<ShareModalProps> = ({
+  short,
+  isOpen,
+  onClose,
+  isReposted = false,
+  onToggleRepost,
+  onNotInterested,
+  playbackRate = 1,
+  onChangePlaybackRate,
+  cleanDisplayMode = false,
+  onToggleCleanDisplay,
+  autoAdvance = true,
+  onToggleAutoAdvance,
+  onOpenSound,
+  onOpenPip,
+}) => {
   const [copied, setCopied] = useState(false);
+  const [showSpeedPicker, setShowSpeedPicker] = useState(false);
 
   useEffect(() => {
     setCopied(false);
+    setShowSpeedPicker(false);
   }, [short?.id, isOpen]);
 
   useEffect(() => {
@@ -40,9 +85,8 @@ export const ShareModal: React.FC<ShareModalProps> = ({ short, isOpen, onClose }
     try {
       await navigator.clipboard.writeText(shareUrl);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 2500);
+      window.setTimeout(() => setCopied(false), 2200);
     } catch {
-      // Fallback copy via temporary input
       const el = document.createElement('textarea');
       el.value = shareUrl;
       el.setAttribute('readonly', '');
@@ -53,7 +97,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ short, isOpen, onClose }
       document.execCommand('copy');
       document.body.removeChild(el);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 2500);
+      window.setTimeout(() => setCopied(false), 2200);
     }
   };
 
@@ -67,7 +111,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ short, isOpen, onClose }
         });
         return;
       } catch {
-        // User canceled or native share unsupported in frame; keep sheet open
+        // Ignore cancel
       }
     }
     await handleCopy();
@@ -78,133 +122,302 @@ export const ShareModal: React.FC<ShareModalProps> = ({ short, isOpen, onClose }
 
   return (
     <div
-      className="gracaplay-backdrop-enter fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-xs overscroll-contain p-0 sm:p-4"
+      className="gracaplay-backdrop-enter fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-[2px] p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="share-modal-title"
       onClick={onClose}
     >
       <div
-        className="gracaplay-sheet-enter w-full sm:max-w-md bg-zinc-950 rounded-t-3xl sm:rounded-2xl border border-zinc-800 shadow-2xl p-5 sm:p-6 safe-pb space-y-5 text-zinc-100"
+        className="gracaplay-sheet-enter w-full sm:max-w-[460px] bg-[#161823] rounded-t-2xl sm:rounded-2xl border border-white/[0.08] shadow-2xl pt-2.5 pb-4 safe-pb text-zinc-100 overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="sm:hidden w-10 h-1.5 bg-zinc-700 rounded-full mx-auto -mt-1 mb-2" />
+        <div className="sm:hidden w-10 h-1 bg-zinc-600 rounded-full mx-auto mb-2" />
 
-        <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0">
-            <h2
-              id="share-modal-title"
-              className="text-lg font-display font-bold text-white"
-            >
-              Compartilhar vídeo
-            </h2>
-            <p className="text-xs text-zinc-400 mt-0.5">
-              Envie este vídeo com link direto para o YouTube
-            </p>
-          </div>
+        <div className="relative flex items-center justify-center h-10 px-4">
+          <h2 id="share-modal-title" className="text-sm font-semibold text-white">
+            Enviar para
+          </h2>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Fechar janela de compartilhamento"
-            className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-900 transition-colors cursor-pointer"
+            aria-label="Fechar"
+            className="absolute right-2 w-9 h-9 rounded-full flex items-center justify-center text-zinc-400 hover:text-white hover:bg-white/[0.08] cursor-pointer"
           >
             <X className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
 
-        {/* Preview item */}
-        <div className="flex items-center gap-3.5 p-3 rounded-xl bg-black border border-zinc-800/90">
-          <div className="w-14 h-20 rounded-lg overflow-hidden bg-zinc-900 shrink-0 relative">
-            <img
-              src={short.thumbnailUrl}
-              alt={short.title}
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover"
-            />
-          </div>
-          <div className="min-w-0 flex-1 space-y-1">
-            <p className="text-sm font-semibold text-zinc-100 line-clamp-2 leading-snug">
-              {short.title}
-            </p>
-            <div className="flex flex-wrap items-center gap-1.5 text-xs text-zinc-400">
-              <span className="truncate max-w-[140px]">{short.channelTitle}</span>
-              <span aria-hidden="true">·</span>
-              <span>{short.categoryLabel}</span>
-            </div>
-          </div>
-        </div>
+        {/* Row 1: TikTok horizontal share actions */}
+        <div className="flex items-start gap-4 overflow-x-auto no-scrollbar px-5 py-3.5">
+          {onToggleRepost && (
+            <button
+              type="button"
+              onClick={() => {
+                onToggleRepost(short);
+                onClose();
+              }}
+              className="flex flex-col items-center gap-1.5 w-[64px] shrink-0 cursor-pointer group"
+            >
+              <span
+                className={`w-12 h-12 rounded-full flex items-center justify-center transition-transform group-active:scale-95 ${
+                  isReposted ? 'bg-[#FACE15] text-black' : 'bg-[#FACE15]/90 text-black'
+                }`}
+              >
+                <Repeat2 className="w-5 h-5 stroke-[2.2]" aria-hidden="true" />
+              </span>
+              <span className="text-[11px] text-zinc-200 text-center leading-tight">
+                {isReposted ? 'Remover' : 'Republicar'}
+              </span>
+            </button>
+          )}
 
-        {/* Share URL box */}
-        <div className="flex items-center gap-2">
-          <input
-            type="text"
-            readOnly
-            value={shareUrl}
-            aria-label="Link direto para o vídeo"
-            onFocus={(e) => e.currentTarget.select()}
-            className="flex-1 min-w-0 h-11 px-3 text-xs font-mono text-zinc-200 bg-black border border-zinc-800 rounded-lg focus:outline-none focus:ring-2 focus:ring-white/30"
-          />
-          <button
-            type="button"
-            onClick={handleCopy}
-            className={`inline-flex items-center gap-1.5 px-4 h-11 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              copied
-                ? 'bg-emerald-700 text-white'
-                : 'bg-white text-black hover:bg-zinc-200'
-            }`}
-          >
-            {copied ? (
-              <>
-                <Check className="w-4 h-4" aria-hidden="true" />
-                <span>Copiado</span>
-              </>
-            ) : (
-              <>
-                <Copy className="w-4 h-4" aria-hidden="true" />
-                <span>Copiar</span>
-              </>
-            )}
-          </button>
-        </div>
-
-        {/* Direct share channels */}
-        <div className="grid grid-cols-3 gap-2.5">
           <a
             href={whatsappHref}
             target="_blank"
             rel="noopener noreferrer"
-            className="flex flex-col items-center justify-center gap-1.5 py-3 px-2 rounded-xl bg-black border border-zinc-800 hover:bg-zinc-900 text-zinc-200 hover:text-white transition-colors text-xs font-medium min-h-[64px]"
+            className="flex flex-col items-center gap-1.5 w-[64px] shrink-0 group"
           >
-            <MessageCircle className="w-5 h-5 text-emerald-400" aria-hidden="true" />
-            <span>WhatsApp</span>
+            <span className="w-12 h-12 rounded-full bg-[#25D366] text-black flex items-center justify-center transition-transform group-active:scale-95">
+              <MessageCircle className="w-5 h-5 stroke-[2.2]" aria-hidden="true" />
+            </span>
+            <span className="text-[11px] text-zinc-200 text-center leading-tight">
+              WhatsApp
+            </span>
           </a>
+
           <a
             href={telegramHref}
             target="_blank"
             rel="noopener noreferrer"
-            className="flex flex-col items-center justify-center gap-1.5 py-3 px-2 rounded-xl bg-black border border-zinc-800 hover:bg-zinc-900 text-zinc-200 hover:text-white transition-colors text-xs font-medium min-h-[64px]"
+            className="flex flex-col items-center gap-1.5 w-[64px] shrink-0 group"
           >
-            <Send className="w-5 h-5 text-zinc-200" aria-hidden="true" />
-            <span>Telegram</span>
+            <span className="w-12 h-12 rounded-full bg-[#229ED9] text-white flex items-center justify-center transition-transform group-active:scale-95">
+              <Send className="w-5 h-5" aria-hidden="true" />
+            </span>
+            <span className="text-[11px] text-zinc-200 text-center leading-tight">
+              Telegram
+            </span>
           </a>
+
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="flex flex-col items-center gap-1.5 w-[64px] shrink-0 cursor-pointer group"
+          >
+            <span
+              className={`w-12 h-12 rounded-full flex items-center justify-center transition-colors group-active:scale-95 ${
+                copied ? 'bg-emerald-600 text-white' : 'bg-[#25F4EE] text-black'
+              }`}
+            >
+              {copied ? (
+                <Check className="w-5 h-5 stroke-[2.4]" aria-hidden="true" />
+              ) : (
+                <Copy className="w-5 h-5 stroke-[2.2]" aria-hidden="true" />
+              )}
+            </span>
+            <span className="text-[11px] text-zinc-200 text-center leading-tight">
+              {copied ? 'Copiado' : 'Copiar link'}
+            </span>
+          </button>
+
           <a
             href={youtubeDirectUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="flex flex-col items-center justify-center gap-1.5 py-3 px-2 rounded-xl bg-black border border-zinc-800 hover:bg-zinc-900 text-zinc-200 hover:text-white transition-colors text-xs font-medium min-h-[64px]"
+            className="flex flex-col items-center gap-1.5 w-[64px] shrink-0 group"
           >
-            <ExternalLink className="w-5 h-5 text-zinc-200" aria-hidden="true" />
-            <span>YouTube</span>
+            <span className="w-12 h-12 rounded-full bg-[#FE2C55] text-white flex items-center justify-center transition-transform group-active:scale-95">
+              <ExternalLink className="w-5 h-5" aria-hidden="true" />
+            </span>
+            <span className="text-[11px] text-zinc-200 text-center leading-tight">
+              YouTube
+            </span>
           </a>
+
+          <button
+            type="button"
+            onClick={handleNativeShare}
+            className="flex flex-col items-center gap-1.5 w-[64px] shrink-0 cursor-pointer group"
+          >
+            <span className="w-12 h-12 rounded-full bg-zinc-800 text-white flex items-center justify-center transition-transform group-active:scale-95">
+              <Share2 className="w-5 h-5" aria-hidden="true" />
+            </span>
+            <span className="text-[11px] text-zinc-200 text-center leading-tight">
+              Mais
+            </span>
+          </button>
         </div>
+
+        <div className="h-px bg-white/[0.08] mx-4" />
+
+        {/* Inline playback speed picker */}
+        {showSpeedPicker && onChangePlaybackRate ? (
+          <div className="px-5 py-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-zinc-300">
+                Velocidade de reprodução
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowSpeedPicker(false)}
+                className="text-xs text-zinc-400 hover:text-white cursor-pointer"
+              >
+                Voltar
+              </button>
+            </div>
+            <div className="grid grid-cols-6 gap-1.5">
+              {SPEED_OPTIONS.map((rate) => {
+                const active = playbackRate === rate;
+                return (
+                  <button
+                    key={rate}
+                    type="button"
+                    onClick={() => {
+                      onChangePlaybackRate(rate);
+                      setShowSpeedPicker(false);
+                      onClose();
+                    }}
+                    className={`h-10 rounded-lg text-xs font-semibold tabular-nums transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-white text-black'
+                        : 'bg-zinc-800/90 text-zinc-200 hover:bg-zinc-700'
+                    }`}
+                  >
+                    {rate}x
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          /* Row 2: TikTok playback & feed options */
+          <div className="flex items-start gap-4 overflow-x-auto no-scrollbar px-5 py-3.5">
+            {onNotInterested && (
+              <button
+                type="button"
+                onClick={() => {
+                  onNotInterested(short);
+                  onClose();
+                }}
+                className="flex flex-col items-center gap-1.5 w-[64px] shrink-0 cursor-pointer group"
+              >
+                <span className="w-12 h-12 rounded-full bg-zinc-800/90 hover:bg-zinc-700 text-zinc-100 flex items-center justify-center transition-transform group-active:scale-95">
+                  <HeartCrack className="w-5 h-5" aria-hidden="true" />
+                </span>
+                <span className="text-[11px] text-zinc-300 text-center leading-tight">
+                  Não curti
+                </span>
+              </button>
+            )}
+
+            {onChangePlaybackRate && (
+              <button
+                type="button"
+                onClick={() => setShowSpeedPicker(true)}
+                className="flex flex-col items-center gap-1.5 w-[64px] shrink-0 cursor-pointer group"
+              >
+                <span className="w-12 h-12 rounded-full bg-zinc-800/90 hover:bg-zinc-700 text-zinc-100 flex items-center justify-center transition-transform group-active:scale-95 relative">
+                  <Gauge className="w-5 h-5" aria-hidden="true" />
+                </span>
+                <span className="text-[11px] text-zinc-300 text-center leading-tight tabular-nums">
+                  {playbackRate === 1 ? 'Velocidade' : `${playbackRate}x`}
+                </span>
+              </button>
+            )}
+
+            {onToggleCleanDisplay && (
+              <button
+                type="button"
+                onClick={() => {
+                  onToggleCleanDisplay();
+                  onClose();
+                }}
+                className="flex flex-col items-center gap-1.5 w-[64px] shrink-0 cursor-pointer group"
+              >
+                <span
+                  className={`w-12 h-12 rounded-full flex items-center justify-center transition-colors group-active:scale-95 ${
+                    cleanDisplayMode
+                      ? 'bg-white text-black'
+                      : 'bg-zinc-800/90 hover:bg-zinc-700 text-zinc-100'
+                  }`}
+                >
+                  <EyeOff className="w-5 h-5" aria-hidden="true" />
+                </span>
+                <span className="text-[11px] text-zinc-300 text-center leading-tight">
+                  Tela limpa
+                </span>
+              </button>
+            )}
+
+            {onToggleAutoAdvance && (
+              <button
+                type="button"
+                onClick={() => {
+                  onToggleAutoAdvance();
+                  onClose();
+                }}
+                className="flex flex-col items-center gap-1.5 w-[64px] shrink-0 cursor-pointer group"
+              >
+                <span
+                  className={`w-12 h-12 rounded-full flex items-center justify-center transition-colors group-active:scale-95 ${
+                    autoAdvance
+                      ? 'bg-white text-black'
+                      : 'bg-zinc-800/90 hover:bg-zinc-700 text-zinc-100'
+                  }`}
+                >
+                  <FastForward className="w-5 h-5" aria-hidden="true" />
+                </span>
+                <span className="text-[11px] text-zinc-300 text-center leading-tight">
+                  Auto-rolar
+                </span>
+              </button>
+            )}
+
+            {onOpenPip && (
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenPip();
+                  onClose();
+                }}
+                className="flex flex-col items-center gap-1.5 w-[64px] shrink-0 cursor-pointer group"
+              >
+                <span className="w-12 h-12 rounded-full bg-zinc-800/90 hover:bg-zinc-700 text-zinc-100 flex items-center justify-center transition-transform group-active:scale-95">
+                  <PictureInPicture2 className="w-5 h-5" aria-hidden="true" />
+                </span>
+                <span className="text-[11px] text-zinc-300 text-center leading-tight">
+                  Flutuante
+                </span>
+              </button>
+            )}
+
+            {onOpenSound && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenSound(short);
+                }}
+                className="flex flex-col items-center gap-1.5 w-[64px] shrink-0 cursor-pointer group"
+              >
+                <span className="w-12 h-12 rounded-full bg-zinc-800/90 hover:bg-zinc-700 text-zinc-100 flex items-center justify-center transition-transform group-active:scale-95">
+                  <Disc3 className="w-5 h-5" aria-hidden="true" />
+                </span>
+                <span className="text-[11px] text-zinc-300 text-center leading-tight">
+                  Som / Canal
+                </span>
+              </button>
+            )}
+          </div>
+        )}
 
         <button
           type="button"
-          onClick={handleNativeShare}
-          className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-white hover:bg-zinc-200 active:scale-[0.98] text-black text-sm font-semibold transition-all cursor-pointer"
+          onClick={onClose}
+          className="w-full h-11 mt-1 border-t border-white/[0.08] text-sm font-medium text-zinc-300 hover:text-white cursor-pointer"
         >
-          <Share2 className="w-4 h-4" aria-hidden="true" />
-          <span>Compartilhar via dispositivo</span>
+          Cancelar
         </button>
       </div>
     </div>
