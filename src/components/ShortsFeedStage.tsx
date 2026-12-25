@@ -65,6 +65,21 @@ function formatPlaybackTime(totalSeconds: number): string {
 
 const PULL_REFRESH_THRESHOLD = 76;
 
+function canPrebufferStandby(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const conn = (
+    navigator as Navigator & {
+      connection?: { saveData?: boolean; effectiveType?: string; downlink?: number };
+    }
+  ).connection;
+  if (!conn) return true;
+  if (conn.saveData) return false;
+  const eff = conn.effectiveType;
+  if (eff === 'slow-2g' || eff === '2g') return false;
+  if (eff === '3g' && typeof conn.downlink === 'number' && conn.downlink < 2.5) return false;
+  return true;
+}
+
 interface PlaybackProgressBarHandle {
   reset: (fallbackDuration?: number) => void;
   syncTime: (seconds: number, force?: boolean) => void;
@@ -525,6 +540,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   const slotCreatingRef = useRef<[boolean, boolean]>([false, false]);
   const slotVideoIdsRef = useRef<[string | null, string | null]>([null, null]);
   const slotPrimedRef = useRef<[boolean, boolean]>([false, false]);
+  const slotPrebufferedRef = useRef<[boolean, boolean]>([false, false]);
   const slotKickAttemptedRef = useRef<[boolean, boolean]>([false, false]);
   const standbyFailedIdsRef = useRef<Set<string>>(new Set());
   const activeSlotRef = useRef<0 | 1>(0);
@@ -535,7 +551,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   const pipPlayBtnRef = useRef<HTMLButtonElement | null>(null);
   const pipNoticeTimerRef = useRef<number | null>(null);
   const clockHandleRef = useRef<PlaybackProgressBarHandle | null>(null);
-  const pendingPoolActivationRef = useRef<number | null>(null);
+  const pendingPoolRafRef = useRef<number | null>(null);
   const pendingPoolTargetIdRef = useRef<string | null>(null);
   const currentVideoIdRef = useRef<string | null>(null);
   const autoplayCheckTimerRef = useRef<number | null>(null);
@@ -543,6 +559,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   const errorSkipTimerRef = useRef<number | null>(null);
   const midBufferTimerRef = useRef<number | null>(null);
   const prewarmTimerRef = useRef<number | null>(null);
+  const slotPrebufferTimeoutRef = useRef<number | null>(null);
   const loadStartedAtRef = useRef<number>(0);
   const hasEnteredPlayableStateRef = useRef<boolean>(false);
   const stallTrackerRef = useRef<{
@@ -782,9 +799,13 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         window.clearTimeout(categorySlideClearTimerRef.current);
         categorySlideClearTimerRef.current = null;
       }
-      if (pendingPoolActivationRef.current) {
-        window.clearTimeout(pendingPoolActivationRef.current);
-        pendingPoolActivationRef.current = null;
+      if (pendingPoolRafRef.current !== null) {
+        window.cancelAnimationFrame(pendingPoolRafRef.current);
+        pendingPoolRafRef.current = null;
+      }
+      if (slotPrebufferTimeoutRef.current !== null) {
+        window.clearTimeout(slotPrebufferTimeoutRef.current);
+        slotPrebufferTimeoutRef.current = null;
       }
       if (dragRafRef.current !== null) {
         window.cancelAnimationFrame(dragRafRef.current);
@@ -821,9 +842,9 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
 
   const silenceCurrentVideoImmediately = useCallback(
     (stopPlayer = true) => {
-      if (pendingPoolActivationRef.current) {
-        window.clearTimeout(pendingPoolActivationRef.current);
-        pendingPoolActivationRef.current = null;
+      if (pendingPoolRafRef.current !== null) {
+        window.cancelAnimationFrame(pendingPoolRafRef.current);
+        pendingPoolRafRef.current = null;
       }
       pendingPoolTargetIdRef.current = null;
       hasEnteredPlayableStateRef.current = false;
@@ -875,9 +896,9 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       const clamped = Math.max(0, Math.min(items.length - 1, nextIndex));
       if (clamped === activeIndexRef.current) return;
 
-      if (pendingPoolActivationRef.current) {
-        window.clearTimeout(pendingPoolActivationRef.current);
-        pendingPoolActivationRef.current = null;
+      if (pendingPoolRafRef.current !== null) {
+        window.cancelAnimationFrame(pendingPoolRafRef.current);
+        pendingPoolRafRef.current = null;
       }
       pendingPoolTargetIdRef.current = null;
 
@@ -907,15 +928,15 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
 
       if (nextItem?.id && playerReadyRef.current && currentVideoIdRef.current !== nextItem.id) {
         if (isAdjacent && !hasReadyStandby) {
-          // Defer heavy iframe loadVideoById briefly so the 150ms GPU translate3d slide starts cleanly
+          // Kick off video fetch on the very next paint frame (~16ms) so slide motion starts smoothly without dead wait
           const deferredId = nextItem.id;
           pendingPoolTargetIdRef.current = deferredId;
-          pendingPoolActivationRef.current = window.setTimeout(() => {
-            pendingPoolActivationRef.current = null;
+          pendingPoolRafRef.current = window.requestAnimationFrame(() => {
+            pendingPoolRafRef.current = null;
             if (activeVideoIdRef.current !== deferredId) return;
             pendingPoolTargetIdRef.current = null;
             activateVideoInPoolRef.current?.(deferredId, ytApiRef.current?.PlayerState);
-          }, 75);
+          });
         } else {
           activateVideoInPoolRef.current?.(nextItem.id, ytApiRef.current?.PlayerState);
         }
@@ -958,6 +979,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       activeSlotRef.current = slotIdx;
       slotVideoIdsRef.current[slotIdx] = videoId;
       slotPrimedRef.current[slotIdx] = false;
+      slotPrebufferedRef.current[slotIdx] = false;
       currentVideoIdRef.current = videoId;
       loadStartedAtRef.current = Date.now();
       userPausedRef.current = false;
@@ -1098,9 +1120,13 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       videoId: string,
       YTStates?: { PLAYING: number; BUFFERING: number; CUED?: number }
     ) => {
-      if (pendingPoolActivationRef.current) {
-        window.clearTimeout(pendingPoolActivationRef.current);
-        pendingPoolActivationRef.current = null;
+      if (pendingPoolRafRef.current !== null) {
+        window.cancelAnimationFrame(pendingPoolRafRef.current);
+        pendingPoolRafRef.current = null;
+      }
+      if (slotPrebufferTimeoutRef.current !== null) {
+        window.clearTimeout(slotPrebufferTimeoutRef.current);
+        slotPrebufferTimeoutRef.current = null;
       }
       pendingPoolTargetIdRef.current = null;
 
@@ -1109,10 +1135,24 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       const standbyPlayer = slotReadyRef.current[standbySlot] ? playersRef.current[standbySlot] : null;
       const activePlayer = slotReadyRef.current[activeSlot] ? playersRef.current[activeSlot] : null;
 
-      if (standbyPlayer && slotVideoIdsRef.current[standbySlot] === videoId) {
-        // Immediately silence & pause outgoing slot while preserving it if needed
+      let standbyLoadedId: string | undefined;
+      if (standbyPlayer) {
+        try {
+          standbyLoadedId = standbyPlayer.getVideoData?.()?.video_id;
+        } catch {
+          standbyLoadedId = undefined;
+        }
+      }
+      const standbyMatchesTarget =
+        Boolean(standbyPlayer) &&
+        slotVideoIdsRef.current[standbySlot] === videoId &&
+        (!standbyLoadedId || standbyLoadedId === videoId);
+
+      if (standbyPlayer && standbyMatchesTarget) {
+        // Immediately silence & pause outgoing slot while preserving it for reuse
         if (activePlayer) {
           slotPrimedRef.current[activeSlot] = false;
+          slotPrebufferedRef.current[activeSlot] = false;
           try {
             activePlayer.mute();
             activePlayer.pauseVideo();
@@ -1122,7 +1162,9 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         }
 
         const wasPrimed = slotPrimedRef.current[standbySlot];
+        const wasPrebuffered = slotPrebufferedRef.current[standbySlot];
         slotPrimedRef.current[standbySlot] = false;
+        slotPrebufferedRef.current[standbySlot] = false;
         activeSlotRef.current = standbySlot;
         currentVideoIdRef.current = videoId;
         loadStartedAtRef.current = Date.now();
@@ -1170,18 +1212,18 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
           }
           const st = standbyPlayer.getPlayerState();
           const cur = standbyPlayer.getCurrentTime?.();
-          if (typeof cur === 'number' && cur > 0.65) {
+          if (typeof cur === 'number' && cur > (wasPrebuffered ? 0.45 : 0.65)) {
             clockHandleRef.current?.syncTime(0, true);
-            standbyPlayer.seekTo(0, true);
+            standbyPlayer.seekTo(0, false);
           }
           if (st !== 1) {
             standbyPlayer.playVideo();
-            if (wasPrimed) {
+            if (wasPrimed || wasPrebuffered) {
               midBufferTimerRef.current = window.setTimeout(() => {
                 midBufferTimerRef.current = null;
                 if (activeVideoIdRef.current !== videoId || hasPlayedCurrentVideoRef.current) return;
                 setShowBufferingSpinner(true);
-              }, 240);
+              }, 220);
             }
           } else {
             hasPlayedCurrentVideoRef.current = true;
@@ -1219,6 +1261,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       // Mute & pause standby slot if active slot takes a non-prebuffered target
       if (standbyPlayer) {
         slotPrimedRef.current[standbySlot] = false;
+        slotPrebufferedRef.current[standbySlot] = false;
         try {
           standbyPlayer.mute();
           standbyPlayer.pauseVideo();
@@ -1377,6 +1420,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       slotCreatingRef.current[slotIdx] = true;
       slotVideoIdsRef.current[slotIdx] = initialVid;
       slotPrimedRef.current[slotIdx] = false;
+      slotPrebufferedRef.current[slotIdx] = false;
       slotKickAttemptedRef.current[slotIdx] = false;
 
       const isActiveSlotAtCreation = slotIdx === activeSlotRef.current;
@@ -1419,16 +1463,34 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
             }
 
             if (slotIdx !== activeSlotRef.current) {
-              // Standby slot initialized: ALWAYS mute and silently CUE (no background video decoder or stream contention)
+              // Standby slot initialized: ALWAYS stay muted; pre-buffer first frames on fast connections, otherwise cue metadata only
               try {
                 event.target.mute();
               } catch {
                 // Ignore
               }
               const assignedId = slotVideoIdsRef.current[slotIdx];
+              const allowPrebuffer = canPrebufferStandby();
               if (assignedId && assignedId !== initialVid) {
                 try {
-                  event.target.cueVideoById({ videoId: assignedId, startSeconds: 0 });
+                  if (allowPrebuffer) {
+                    event.target.loadVideoById({ videoId: assignedId, startSeconds: 0 });
+                    if (slotPrebufferTimeoutRef.current !== null) {
+                      window.clearTimeout(slotPrebufferTimeoutRef.current);
+                    }
+                    slotPrebufferTimeoutRef.current = window.setTimeout(() => {
+                      slotPrebufferTimeoutRef.current = null;
+                      if (slotIdx === activeSlotRef.current) return;
+                      try {
+                        event.target.mute();
+                        event.target.pauseVideo();
+                      } catch {
+                        // Ignore
+                      }
+                    }, 3500);
+                  } else {
+                    event.target.cueVideoById({ videoId: assignedId, startSeconds: 0 });
+                  }
                 } catch {
                   // Ignore
                 }
@@ -1437,9 +1499,26 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
                   const st = event.target.getPlayerState();
                   if (st === YT.PlayerState.PLAYING) {
                     slotPrimedRef.current[slotIdx] = true;
+                    slotPrebufferedRef.current[slotIdx] = true;
                     event.target.pauseVideo();
                   } else if (st === YT.PlayerState.CUED) {
                     slotPrimedRef.current[slotIdx] = true;
+                    if (allowPrebuffer) {
+                      event.target.playVideo();
+                      if (slotPrebufferTimeoutRef.current !== null) {
+                        window.clearTimeout(slotPrebufferTimeoutRef.current);
+                      }
+                      slotPrebufferTimeoutRef.current = window.setTimeout(() => {
+                        slotPrebufferTimeoutRef.current = null;
+                        if (slotIdx === activeSlotRef.current) return;
+                        try {
+                          event.target.mute();
+                          event.target.pauseVideo();
+                        } catch {
+                          // Ignore
+                        }
+                      }, 3500);
+                    }
                   }
                 } catch {
                   // Ignore
@@ -1456,7 +1535,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
             if (cancelledCheck()) return;
 
             if (slotIdx !== activeSlotRef.current) {
-              // IRONCLAD STANDBY ISOLATION: keep muted, mark primed on CUED/PLAYING without running a second concurrent decoder
+              // IRONCLAD STANDBY ISOLATION: keep strictly muted; pause immediately at start once first frames arrive
               try {
                 event.target.mute();
               } catch {
@@ -1480,10 +1559,19 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
                 (!standbyLoadedId || standbyLoadedId === expectedStandbyId) &&
                 event.data === YT.PlayerState.PLAYING
               ) {
+                if (slotPrebufferTimeoutRef.current !== null) {
+                  window.clearTimeout(slotPrebufferTimeoutRef.current);
+                  slotPrebufferTimeoutRef.current = null;
+                }
                 slotPrimedRef.current[slotIdx] = true;
+                slotPrebufferedRef.current[slotIdx] = true;
                 try {
                   event.target.mute();
                   event.target.pauseVideo();
+                  const cur = event.target.getCurrentTime?.();
+                  if (typeof cur === 'number' && cur > 0.5) {
+                    event.target.seekTo(0, false);
+                  }
                 } catch {
                   // Ignore
                 }
@@ -1649,6 +1737,11 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
                 standbyFailedIdsRef.current.add(failedStandbyId);
               }
               slotPrimedRef.current[slotIdx] = false;
+              slotPrebufferedRef.current[slotIdx] = false;
+              if (slotPrebufferTimeoutRef.current !== null) {
+                window.clearTimeout(slotPrebufferTimeoutRef.current);
+                slotPrebufferTimeoutRef.current = null;
+              }
               return;
             }
             let loadedVideoId: string | undefined;
@@ -1732,7 +1825,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         img.src = candidate.thumbnailUrl;
         img.decode?.().catch(() => {});
       }
-    }, 120);
+    }, 40);
 
     prewarmTimerRef.current = window.setTimeout(() => {
       prewarmTimerRef.current = null;
@@ -1761,9 +1854,10 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         ? playersRef.current[standbySlot]
         : null;
       if (!standbyPlayer) {
-        // Standby slot still initializing; update target ID so its onReady cues it right away
+        // Standby slot still initializing; update target ID so its onReady prepares it right away
         slotVideoIdsRef.current[standbySlot] = nextPrewarmVideoId;
         slotPrimedRef.current[standbySlot] = false;
+        slotPrebufferedRef.current[standbySlot] = false;
         return;
       }
 
@@ -1773,14 +1867,33 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
 
       slotVideoIdsRef.current[standbySlot] = nextPrewarmVideoId;
       slotPrimedRef.current[standbySlot] = false;
+      slotPrebufferedRef.current[standbySlot] = false;
       slotKickAttemptedRef.current[standbySlot] = false;
+      if (slotPrebufferTimeoutRef.current !== null) {
+        window.clearTimeout(slotPrebufferTimeoutRef.current);
+        slotPrebufferTimeoutRef.current = null;
+      }
       try {
         standbyPlayer.mute();
-        standbyPlayer.cueVideoById({ videoId: nextPrewarmVideoId, startSeconds: 0 });
+        if (canPrebufferStandby()) {
+          standbyPlayer.loadVideoById({ videoId: nextPrewarmVideoId, startSeconds: 0 });
+          slotPrebufferTimeoutRef.current = window.setTimeout(() => {
+            slotPrebufferTimeoutRef.current = null;
+            if (standbySlot === activeSlotRef.current) return;
+            try {
+              standbyPlayer.mute();
+              standbyPlayer.pauseVideo();
+            } catch {
+              // Ignore
+            }
+          }, 3500);
+        } else {
+          standbyPlayer.cueVideoById({ videoId: nextPrewarmVideoId, startSeconds: 0 });
+        }
       } catch {
-        // Ignore transient standby cue errors
+        // Ignore transient standby prewarm errors
       }
-    }, 550);
+    }, 180);
 
     return () => {
       window.clearTimeout(imgWarmTimer);
@@ -1878,6 +1991,10 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         window.clearTimeout(prewarmTimerRef.current);
         prewarmTimerRef.current = null;
       }
+      if (slotPrebufferTimeoutRef.current !== null) {
+        window.clearTimeout(slotPrebufferTimeoutRef.current);
+        slotPrebufferTimeoutRef.current = null;
+      }
       if (pipWindowRef.current) {
         try {
           pipWindowRef.current.close();
@@ -1901,6 +2018,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         slotCreatingRef.current[slot] = false;
         slotVideoIdsRef.current[slot] = null;
         slotPrimedRef.current[slot] = false;
+        slotPrebufferedRef.current[slot] = false;
         slotKickAttemptedRef.current[slot] = false;
       }
       slotHostRefs.current = [null, null];
@@ -2910,7 +3028,8 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
                   src={short.thumbnailUrl}
                   alt={short.title}
                   referrerPolicy="no-referrer"
-                  decoding="async"
+                  loading="eager"
+                  decoding={isCurrent ? 'sync' : 'async'}
                   fetchPriority={isCurrent ? 'high' : 'auto'}
                   className={`w-full h-full ${
                     isHorizontalMode &&

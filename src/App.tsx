@@ -2336,6 +2336,19 @@ export function App() {
     };
   }, []);
 
+  useEffect(() => {
+    return () => {
+      if (paginationRetryTimerRef.current !== null) {
+        window.clearTimeout(paginationRetryTimerRef.current);
+        paginationRetryTimerRef.current = null;
+      }
+      if (warmupTimerRef.current !== null) {
+        window.clearTimeout(warmupTimerRef.current);
+        warmupTimerRef.current = null;
+      }
+    };
+  }, []);
+
   // Automatically load more videos from YouTube as unseen videos run low or the user approaches the end of any feed,
   // and fetch a fresh YouTube batch once whenever switching into a specific category or when any category hits 0.
   useEffect(() => {
