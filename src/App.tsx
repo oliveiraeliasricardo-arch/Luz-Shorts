@@ -3891,12 +3891,12 @@ export function App() {
           isNativePipMode
             ? 'fixed inset-0 z-50 bg-black flex items-stretch justify-center overflow-hidden'
             : isCompactLandscape
-            ? 'flex-1 min-h-0 overflow-hidden w-full mx-auto px-2 py-1 flex items-center justify-center safe-px'
+            ? 'flex-1 min-h-0 overflow-hidden w-full flex items-stretch justify-center'
             : activeNavTab === 'home'
             ? cleanDisplayMode
               ? 'relative flex-1 min-h-0 overflow-hidden w-full flex items-stretch justify-center'
-              : 'relative flex-1 min-h-0 overflow-hidden w-full flex items-stretch justify-center pb-[calc(54px+env(safe-area-inset-bottom,0px))] lg:pb-0'
-            : 'relative flex-1 min-h-0 overflow-y-auto w-full flex items-stretch justify-center pb-[calc(54px+env(safe-area-inset-bottom,0px))] lg:pb-0'
+              : 'relative flex-1 min-h-0 overflow-hidden w-full flex items-stretch justify-center pb-[calc(42px+env(safe-area-inset-bottom,0px))] lg:pb-0'
+            : 'relative flex-1 min-h-0 overflow-y-auto w-full flex items-stretch justify-center pb-[calc(42px+env(safe-area-inset-bottom,0px))] lg:pb-0'
         }
       >
         {!isNarrowScreen && !isNativePipMode && !isCompactLandscape && !cleanDisplayMode && (
@@ -3982,13 +3982,11 @@ export function App() {
                 ? 'Reprodutor horizontal de vídeos cristãos'
                 : 'Reprodutor vertical de vídeos cristãos'
             }
-            className={`relative flex-1 min-w-0 w-full h-full flex flex-col items-center justify-center ${
-              cleanDisplayMode ? 'p-0' : 'lg:py-2.5 lg:px-5'
-            }`}
+            className="relative flex-1 min-w-0 w-full h-full flex flex-col items-stretch justify-center bg-black"
           >
-            {/* Mobile transparent edge-hugging top bar: Bell | Seguindo · Para você | Search + Fullscreen */}
+            {/* Mobile ultra-minimalist solid-black top strip ABOVE video (ZERO overlap) */}
             {!isNativePipMode && !isCompactLandscape && !cleanDisplayMode && (
-              <div className="lg:hidden pointer-events-none absolute top-0 inset-x-0 z-30 pt-[max(env(safe-area-inset-top,0px),6px)] px-3 pb-4 bg-gradient-to-b from-black/75 via-black/30 to-transparent flex items-center justify-between gap-2">
+              <div className="lg:hidden shrink-0 w-full pt-[max(env(safe-area-inset-top,0px),2px)] px-2.5 pb-1 bg-black border-b border-white/[0.06] flex items-center justify-between gap-2">
                 <button
                   type="button"
                   onClick={() => {
@@ -3996,82 +3994,70 @@ export function App() {
                     setNotifModalOpen(true);
                   }}
                   aria-label="Notificações"
-                  className="pointer-events-auto relative w-8 h-8 rounded-full flex items-center justify-center text-white/95 hover:bg-white/15 active:scale-95 transition-all cursor-pointer"
+                  className="w-7 h-7 rounded-full flex items-center justify-center text-zinc-300 hover:text-white active:scale-90 transition-all cursor-pointer"
                 >
                   {videoNotifications.isSubscribed ? (
-                    <BellRing className="w-4.5 h-4.5 drop-shadow" aria-hidden="true" />
+                    <BellRing className="w-4 h-4" aria-hidden="true" />
                   ) : (
-                    <Bell className="w-4.5 h-4.5 drop-shadow" aria-hidden="true" />
+                    <Bell className="w-4 h-4" aria-hidden="true" />
                   )}
                 </button>
 
-                <div className="pointer-events-auto flex items-center gap-4">
+                <div className="flex items-center gap-4">
                   <button
                     type="button"
                     onClick={handleSelectFollowing}
-                    className={`relative pb-0.5 text-[14.5px] tracking-tight drop-shadow transition-colors cursor-pointer ${
+                    className={`relative pb-0.5 text-[12.5px] tracking-tight transition-colors cursor-pointer ${
                       feedTab === 'following'
                         ? 'text-white font-bold'
-                        : 'text-white/65 font-semibold hover:text-white'
+                        : 'text-zinc-500 font-medium hover:text-zinc-200'
                     }`}
                   >
                     <span>Seguindo</span>
                     {feedTab === 'following' && (
-                      <span className="absolute left-1/2 -translate-x-1/2 bottom-0 w-6 h-[2.5px] rounded-full bg-white" />
+                      <span className="absolute left-1/2 -translate-x-1/2 bottom-0 w-5 h-[2px] rounded-full bg-white" />
                     )}
                   </button>
                   <button
                     type="button"
                     onClick={handleSelectForYou}
-                    className={`relative pb-0.5 text-[14.5px] tracking-tight drop-shadow transition-colors cursor-pointer ${
+                    className={`relative pb-0.5 text-[12.5px] tracking-tight transition-colors cursor-pointer ${
                       feedTab === 'for_you'
                         ? 'text-white font-bold'
-                        : 'text-white/65 font-semibold hover:text-white'
+                        : 'text-zinc-500 font-medium hover:text-zinc-200'
                     }`}
                   >
                     <span>Para você</span>
                     {feedTab === 'for_you' && (
-                      <span className="absolute left-1/2 -translate-x-1/2 bottom-0 w-6 h-[2.5px] rounded-full bg-white" />
+                      <span className="absolute left-1/2 -translate-x-1/2 bottom-0 w-5 h-[2px] rounded-full bg-white" />
                     )}
                   </button>
                 </div>
 
-                <div className="pointer-events-auto flex items-center gap-1">
+                <div className="flex items-center gap-0.5">
                   <button
                     type="button"
                     onClick={handleSelectDiscover}
                     aria-label="Pesquisar vídeos"
-                    className="w-8 h-8 rounded-full flex items-center justify-center text-white/95 hover:bg-white/15 active:scale-95 transition-all cursor-pointer"
+                    className="w-7 h-7 rounded-full flex items-center justify-center text-zinc-300 hover:text-white active:scale-90 transition-all cursor-pointer"
                   >
-                    <Search className="w-4.5 h-4.5 drop-shadow" aria-hidden="true" />
+                    <Search className="w-4 h-4" aria-hidden="true" />
                   </button>
                   <button
                     type="button"
                     onClick={handleToggleCleanDisplay}
                     aria-label="Tela cheia"
                     title="Tela cheia"
-                    className="w-8 h-8 rounded-full flex items-center justify-center text-white/95 hover:bg-white/15 active:scale-95 transition-all cursor-pointer"
+                    className="w-7 h-7 rounded-full flex items-center justify-center text-zinc-300 hover:text-white active:scale-90 transition-all cursor-pointer"
                   >
-                    <Maximize2 className="w-4 h-4 drop-shadow" aria-hidden="true" />
+                    <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                 </div>
               </div>
             )}
 
-            <div className="relative flex-1 min-h-0 w-full flex items-center justify-center gap-4 lg:gap-5">
-              <div
-                className={
-                  isNativePipMode || cleanDisplayMode
-                    ? 'w-full h-full bg-black overflow-hidden relative'
-                    : isCompactLandscape
-                    ? 'w-full h-full max-w-[920px] max-h-full relative'
-                    : effectiveStageEmpty
-                    ? isHorizontalMode
-                      ? 'w-full max-w-[min(860px,calc((100dvh-11rem)*16/9))] aspect-video max-h-full bg-black rounded-xl lg:rounded-2xl overflow-hidden shadow-2xl border border-white/[0.08] relative'
-                      : 'w-full h-full lg:w-[440px] xl:w-[480px] lg:h-full lg:max-h-[820px] bg-black lg:rounded-2xl overflow-hidden shadow-2xl border-0 lg:border lg:border-white/[0.08] relative'
-                    : 'w-full h-full lg:w-auto lg:h-full lg:max-h-[860px] relative'
-                }
-              >
+            <div className="relative flex-1 min-h-0 w-full flex items-center justify-center">
+              <div className="w-full h-full bg-black overflow-hidden relative">
                 {effectiveStageEmpty ? (
                   <div
                     ref={emptyStageRef}
@@ -4200,26 +4186,26 @@ export function App() {
                 )}
               </div>
 
-              {/* Desktop TikTok floating circular Up/Down navigation buttons */}
+              {/* Desktop ultra-minimalist floating Up/Down icon buttons outside video */}
               {!isNativePipMode && !isCompactLandscape && !cleanDisplayMode && !effectiveStageEmpty && (
-                <div className="hidden lg:flex flex-col items-center gap-3 shrink-0">
+                <div className="hidden lg:flex flex-col items-center gap-2 shrink-0 pr-2 pl-1">
                   <button
                     type="button"
                     onClick={() => handleStepStageByButton(-1)}
                     disabled={activeIndex <= 0}
                     aria-label="Vídeo anterior"
-                    className="w-11 h-11 rounded-full bg-[#1f1f23] hover:bg-[#2a2a30] disabled:opacity-35 disabled:hover:bg-[#1f1f23] text-white flex items-center justify-center transition-all active:scale-95 cursor-pointer disabled:cursor-default"
+                    className="w-8 h-8 rounded-full bg-white/[0.06] hover:bg-white/[0.14] disabled:opacity-25 text-zinc-200 flex items-center justify-center transition-all active:scale-90 cursor-pointer disabled:cursor-default"
                   >
-                    <ChevronUp className="w-6 h-6" aria-hidden="true" />
+                    <ChevronUp className="w-4 h-4" aria-hidden="true" />
                   </button>
                   <button
                     type="button"
                     onClick={() => handleStepStageByButton(1)}
                     disabled={activeIndex >= stageItems.length - 1}
                     aria-label="Próximo vídeo"
-                    className="w-11 h-11 rounded-full bg-[#1f1f23] hover:bg-[#2a2a30] disabled:opacity-35 disabled:hover:bg-[#1f1f23] text-white flex items-center justify-center transition-all active:scale-95 cursor-pointer disabled:cursor-default"
+                    className="w-8 h-8 rounded-full bg-white/[0.06] hover:bg-white/[0.14] disabled:opacity-25 text-zinc-200 flex items-center justify-center transition-all active:scale-90 cursor-pointer disabled:cursor-default"
                   >
-                    <ChevronDown className="w-6 h-6" aria-hidden="true" />
+                    <ChevronDown className="w-4 h-4" aria-hidden="true" />
                   </button>
                 </div>
               )}

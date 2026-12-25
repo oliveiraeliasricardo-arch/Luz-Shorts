@@ -28,9 +28,9 @@ export const TikTokBottomNav: React.FC<TikTokBottomNavProps> = React.memo(({
   return (
     <nav
       aria-label="Navegação principal"
-      className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-black/95 backdrop-blur-md border-t border-white/[0.08] safe-pb"
+      className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-black border-t border-white/[0.06] safe-pb"
     >
-      <div className="grid grid-cols-4 h-[54px] items-center">
+      <div className="grid grid-cols-4 h-[42px] items-center">
         {TABS.map(({ id, label, Icon }) => {
           const isActive = activeTab === id;
           return (
@@ -38,31 +38,32 @@ export const TikTokBottomNav: React.FC<TikTokBottomNavProps> = React.memo(({
               key={id}
               type="button"
               onClick={() => onSelectTab(id)}
+              aria-label={label}
               aria-current={isActive ? 'page' : undefined}
-              className={`relative h-full min-h-[44px] flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer active:scale-95 ${
+              className={`relative h-full flex flex-col items-center justify-center transition-colors cursor-pointer active:scale-90 ${
                 isActive ? 'text-white' : 'text-zinc-500 hover:text-zinc-200'
               }`}
             >
               <div className="relative">
                 <Icon
-                  className={`w-[22px] h-[22px] transition-transform ${
-                    isActive ? 'scale-105 stroke-[2.4]' : 'stroke-[1.9]'
+                  className={`w-[20px] h-[20px] transition-transform ${
+                    isActive ? 'stroke-[2.4]' : 'stroke-[1.7]'
                   }`}
                 />
                 {id === 'inbox' && hasInboxDot && (
                   <span
                     aria-hidden="true"
-                    className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-[#FE2C55]"
+                    className="absolute -top-0.5 -right-1 w-1.5 h-1.5 rounded-full bg-[#FE2C55]"
                   />
                 )}
               </div>
               <span
-                className={`text-[10px] leading-none tracking-tight ${
-                  isActive ? 'font-semibold text-white' : 'font-medium text-zinc-500'
+                aria-hidden="true"
+                className={`w-1 h-1 rounded-full mt-0.5 transition-opacity ${
+                  isActive ? 'bg-white opacity-100' : 'opacity-0'
                 }`}
-              >
-                {label}
-              </span>
+              />
+              <span className="sr-only">{label}</span>
             </button>
           );
         })}

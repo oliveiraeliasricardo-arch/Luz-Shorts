@@ -454,9 +454,9 @@ const PlaybackProgressBar: React.FC<PlaybackProgressBarProps> = React.memo(({
       onTouchStart={(e) => e.stopPropagation()}
       onTouchMove={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
-      className="group/bar absolute inset-x-0 bottom-0 z-40 px-0 pt-2 pb-0"
+      className="group/bar relative shrink-0 w-full z-30 bg-black"
     >
-      <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 bottom-full mb-1.5 flex items-center justify-center gap-1.5 font-mono tabular-nums text-[11px] leading-none px-2 py-1 rounded bg-black/90 border border-white/15 opacity-0 group-hover/bar:opacity-100 group-active/bar:opacity-100 transition-opacity shadow-lg">
+      <div className="pointer-events-none absolute left-1/2 -translate-x-1/2 bottom-full mb-1 flex items-center justify-center gap-1.5 font-mono tabular-nums text-[10.5px] leading-none px-2 py-0.5 rounded bg-black/90 border border-white/15 opacity-0 group-hover/bar:opacity-100 group-active/bar:opacity-100 transition-opacity shadow-lg">
         <span ref={timeLabelRef} className="text-white font-semibold">
           {formatPlaybackTime(displayedTime)}
         </span>
@@ -482,11 +482,11 @@ const PlaybackProgressBar: React.FC<PlaybackProgressBarProps> = React.memo(({
         onPointerUp={handleTrackPointerUp}
         onPointerCancel={handleTrackPointerCancel}
         onKeyDown={handleTrackKeyDown}
-        className="relative w-full h-2 flex items-center cursor-pointer touch-none focus:outline-none focus-visible:ring-1 focus-visible:ring-white/80"
+        className="relative w-full h-[6px] flex items-center cursor-pointer touch-none focus:outline-none focus-visible:ring-1 focus-visible:ring-white/80"
       >
         <div
           ref={trackLineRef}
-          className="relative w-full bg-white/20 h-[2px] group-hover/bar:h-[4px] transition-[height] duration-100"
+          className="relative w-full bg-white/15 h-[2px] group-hover/bar:h-[4px] transition-[height] duration-100"
         >
           <div
             ref={fillBarRef}
@@ -3049,25 +3049,13 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       className={
         isCompactNativePip || cleanDisplayMode
           ? 'relative w-full h-full bg-black overflow-hidden select-none overscroll-none'
-          : isCompactLandscape
-          ? 'relative w-full h-full bg-black overflow-hidden select-none overscroll-none rounded-xl border border-white/[0.08] shadow-2xl'
-          : 'relative w-full h-full bg-black flex flex-col lg:flex-row lg:items-end lg:gap-4 overflow-hidden lg:overflow-visible select-none overscroll-none'
+          : 'relative w-full h-full bg-black flex flex-col lg:flex-row overflow-hidden select-none overscroll-none'
       }
     >
-      {/* Primary Media Column: True 100% Full-Bleed Video Viewport */}
-      <div
-        className={
-          isCompactNativePip || cleanDisplayMode
-            ? 'relative w-full h-full overflow-hidden bg-black'
-            : isCompactLandscape
-            ? 'relative w-full h-full overflow-hidden bg-black'
-            : isHorizontalMode
-            ? 'relative w-full h-full overflow-hidden bg-black lg:w-[min(920px,calc((100dvh-7rem)*16/9))] lg:max-w-full lg:h-full lg:rounded-2xl lg:border lg:border-white/[0.08] lg:shadow-2xl'
-            : 'relative w-full h-full overflow-hidden bg-black lg:flex-none lg:w-[440px] xl:w-[480px] lg:h-full lg:rounded-2xl lg:border lg:border-white/[0.08] lg:shadow-2xl'
-        }
-      >
-        {/* Pure 100% Full-Bleed Video Viewport */}
-        <div className="relative w-full h-full bg-black overflow-hidden">
+      {/* Full-Screen Media Column: Pure Unobstructed Video + Razor-Thin Seam Progress + Minimalist Non-Overlapping Strip */}
+      <div className="relative flex-1 min-w-0 min-h-0 w-full h-full flex flex-col overflow-hidden bg-black">
+        {/* Pure Unobstructed Full-Screen Video Viewport */}
+        <div className="relative flex-1 min-h-0 w-full bg-black overflow-hidden">
           {/* Pull-to-refresh floating indicator */}
           {!isCompactNativePip && (
             <div
@@ -3244,7 +3232,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
                         </div>
                       )}
 
-                      {/* Clean display exit button */}
+                      {/* Clean display exit button (subtle top-right corner icon) */}
                       {isCurrent && cleanDisplayMode && onExitCleanDisplay && (
                         <button
                           type="button"
@@ -3253,29 +3241,11 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
                             e.stopPropagation();
                             onExitCleanDisplay();
                           }}
-                          className="absolute bottom-5 right-4 z-40 inline-flex items-center gap-1.5 h-9 px-3 rounded-full bg-black/70 backdrop-blur-md border border-white/20 text-xs font-semibold text-white cursor-pointer"
+                          aria-label="Sair da tela cheia"
+                          title="Sair da tela cheia"
+                          className="absolute top-3 right-3 z-40 w-8 h-8 rounded-full bg-black/55 hover:bg-black/80 border border-white/15 flex items-center justify-center text-white/80 hover:text-white opacity-70 hover:opacity-100 transition-all cursor-pointer"
                         >
-                          <Minimize2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>Sair</span>
-                        </button>
-                      )}
-
-                      {/* Desktop / Landscape one-tap Tela cheia toggle */}
-                      {isCurrent && !cleanDisplayMode && !isCompactNativePip && onEnterCleanDisplay && (
-                        <button
-                          type="button"
-                          data-no-swipe="true"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onEnterCleanDisplay();
-                          }}
-                          aria-label="Tela cheia"
-                          title="Tela cheia"
-                          className={`${
-                            isCompactLandscape ? 'flex' : 'hidden lg:flex'
-                          } absolute top-3 right-3 z-40 w-8 h-8 rounded-full bg-black/55 hover:bg-black/80 backdrop-blur-md border border-white/15 items-center justify-center text-white transition-all active:scale-95 cursor-pointer`}
-                        >
-                          <Maximize2 className="w-4 h-4" aria-hidden="true" />
+                          <Minimize2 className="w-4 h-4" aria-hidden="true" />
                         </button>
                       )}
 
@@ -3348,374 +3318,231 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
             </div>
           </div>
 
-          {/* Edge-hugging bottom gradient scrim for full-bleed readability */}
-          {showChrome && activeShort && (
-            <div
-              className={`pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/35 to-transparent z-20 ${
-                isCompactLandscape ? 'h-20' : 'h-28'
-              }`}
-            />
-          )}
+        </div>
 
-          {/* Edge-tucked Full-Bleed Bottom Caption & Mobile Compact Actions (sits inside lower band on 16:9 videos) */}
-          {showChrome && activeShort && (
-            <div
-              data-no-swipe="true"
-              className={`absolute inset-x-0 bottom-[10px] z-30 flex flex-col justify-end pointer-events-none ${
-                isCompactLandscape ? 'px-3 pr-[196px]' : 'px-3 lg:px-4'
-              } space-y-1`}
-            >
-              {/* Title + expand */}
-              <div className="pointer-events-auto flex items-start gap-2 min-w-0">
-                <p
-                  className={`flex-1 min-w-0 text-[12.5px] lg:text-[13px] font-medium text-white leading-snug drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)] break-words ${
-                    activeIsExpanded ? 'max-h-[96px] overflow-y-auto pr-1' : 'line-clamp-1'
-                  }`}
+        {/* Flush Razor-Thin Progress Line directly below video (ZERO overlap) */}
+        <PlaybackProgressBar
+          visible={Boolean(activeShort && !hasError && !isCompactNativePip && !cleanDisplayMode)}
+          activeVideoId={activeVideoId}
+          fallbackDuration={fallbackDuration}
+          playerReady={playerReady}
+          isPlaying={isPlaying}
+          hasError={hasError}
+          isCompactLandscape={isCompactLandscape}
+          getActivePlayer={getActivePlayer}
+          onAudioUnlocked={onAudioUnlocked}
+          clockHandleRef={clockHandleRef}
+        />
+
+        {/* Ultra-Minimalist Single Bottom Strip (Mobile / Landscape / Desktop — ZERO video overlap) */}
+        {showChrome && activeShort && (
+          <div
+            data-no-swipe="true"
+            className="shrink-0 bg-black border-t border-white/[0.06] px-2.5 py-1 lg:px-3.5 lg:py-1.5 flex flex-col gap-1"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {/* Creator Avatar + Tiny Follow Badge (Mobile & Landscape) */}
+              <div className="lg:hidden relative shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onOpenChannel?.(activeShort)}
+                  aria-label={`Abrir canal ${activeShort.channelTitle}`}
+                  className="w-6 h-6 rounded-full border border-white/20 overflow-hidden bg-zinc-900 block cursor-pointer"
                 >
-                  {activeShort.title}
-                  {activeIsExpanded && activeShort.description
-                    ? ` — ${activeShort.description.slice(0, 220)}`
-                    : ''}
-                </p>
-                {(activeShort.title.length > 42 || (activeIsExpanded && activeShort.description)) && (
+                  <img
+                    src={activeShort.thumbnailUrl}
+                    alt={activeShort.channelTitle}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                </button>
+                {onToggleFollow && (
                   <button
                     type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setExpandedCaptionId(activeIsExpanded ? null : activeShort.id);
+                    onClick={() => {
+                      onAudioUnlocked();
+                      onToggleFollow(activeShort);
                     }}
-                    className="text-[11px] font-bold text-white/90 hover:text-white shrink-0 pt-0.5 drop-shadow cursor-pointer"
+                    aria-label={
+                      activeIsFollowed
+                        ? `Deixar de seguir ${activeShort.channelTitle}`
+                        : `Seguir ${activeShort.channelTitle}`
+                    }
+                    className={`absolute -bottom-1 -right-1 w-3.5 h-3.5 rounded-full flex items-center justify-center shadow cursor-pointer ${
+                      activeIsFollowed ? 'bg-white text-black' : 'bg-[#FE2C55] text-white'
+                    }`}
                   >
-                    {activeIsExpanded ? 'menos' : 'mais'}
+                    {activeIsFollowed ? (
+                      <Check className="w-2 h-2 stroke-[3.5]" aria-hidden="true" />
+                    ) : (
+                      <Plus className="w-2 h-2 stroke-[3.5]" aria-hidden="true" />
+                    )}
                   </button>
                 )}
               </div>
 
-              {activeIsExpanded && activeHashtags.length > 0 && (
-                <div className="pointer-events-auto flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                  {activeHashtags.map((tag) => (
-                    <button
-                      key={tag}
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onSearchTag?.(tag);
-                      }}
-                      className="text-[11px] font-semibold text-white/90 hover:text-white whitespace-nowrap drop-shadow cursor-pointer"
-                    >
-                      #{tag}
-                    </button>
-                  ))}
+              {/* Compact Title + Handle */}
+              <button
+                type="button"
+                onClick={() =>
+                  setExpandedCaptionId(activeIsExpanded ? null : activeShort.id)
+                }
+                className="flex-1 min-w-0 text-left cursor-pointer leading-tight"
+              >
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="hidden lg:inline text-[12px] font-display font-bold text-white shrink-0">
+                    {formatHandle(activeShort.channelTitle)}
+                  </span>
+                  <span
+                    className={`text-[11.5px] lg:text-[12px] font-medium text-zinc-100 lg:text-zinc-200 min-w-0 ${
+                      activeIsExpanded ? 'whitespace-normal break-words' : 'truncate'
+                    }`}
+                  >
+                    {activeShort.title}
+                  </span>
                 </div>
+                <span className="lg:hidden block text-[10px] text-zinc-500 truncate">
+                  {formatHandle(activeShort.channelTitle)}
+                  {activeShort.durationLabel ? ` · ${activeShort.durationLabel}` : ''}
+                </span>
+              </button>
+
+              {/* Desktop duration */}
+              {activeShort.durationLabel && (
+                <span className="hidden lg:inline text-[10.5px] font-mono tabular-nums text-zinc-500 shrink-0">
+                  {activeShort.durationLabel}
+                </span>
               )}
 
-              {/* Mobile Single Compact Bar */}
-              <div className="lg:hidden pointer-events-auto flex items-center justify-between gap-2 min-w-0">
-                <div className="flex items-center gap-2 min-w-0 flex-1">
-                  <div className="relative shrink-0">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onOpenChannel?.(activeShort);
-                      }}
-                      aria-label={`Abrir canal ${activeShort.channelTitle}`}
-                      className="w-7 h-7 rounded-full border border-white/60 overflow-hidden bg-zinc-900 block cursor-pointer shadow"
-                    >
-                      <img
-                        src={activeShort.thumbnailUrl}
-                        alt={activeShort.channelTitle}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
-                    </button>
-                    {onToggleFollow && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onAudioUnlocked();
-                          onToggleFollow(activeShort);
-                        }}
-                        aria-label={
-                          activeIsFollowed
-                            ? `Deixar de seguir ${activeShort.channelTitle}`
-                            : `Seguir ${activeShort.channelTitle}`
-                        }
-                        className={`absolute -bottom-1 -right-1 w-4 h-4 rounded-full flex items-center justify-center shadow cursor-pointer ${
-                          activeIsFollowed ? 'bg-white text-black' : 'bg-[#FE2C55] text-white'
-                        }`}
-                      >
-                        {activeIsFollowed ? (
-                          <Check className="w-2.5 h-2.5 stroke-[3]" aria-hidden="true" />
-                        ) : (
-                          <Plus className="w-2.5 h-2.5 stroke-[3]" aria-hidden="true" />
-                        )}
-                      </button>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onOpenChannel?.(activeShort);
-                    }}
-                    className="text-[12px] font-display font-bold text-white hover:underline truncate min-w-0 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)] cursor-pointer"
-                  >
-                    {formatHandle(activeShort.channelTitle)}
-                  </button>
-                </div>
-
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onAudioUnlocked();
-                      setLikePopTick((t) => t + 1);
-                      onToggleLike?.(activeShort);
-                    }}
-                    aria-label={activeIsLiked ? 'Descurtir vídeo' : 'Curtir vídeo'}
-                    className="flex items-center gap-0.5 p-1 active:scale-90 transition-transform cursor-pointer"
-                  >
-                    <Heart
-                      key={activeIsLiked ? `mliked-${likePopTick}` : 'munliked'}
-                      className={`w-5 h-5 drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)] ${
-                        activeIsLiked
-                          ? 'fill-[#FE2C55] text-[#FE2C55] tiktok-action-pop'
-                          : 'text-white'
-                      }`}
-                      aria-hidden="true"
-                    />
-                    {(activeIsLiked || activeViewsLabel) && (
-                      <span className="text-[10.5px] font-semibold text-white tabular-nums drop-shadow">
-                        {activeIsLiked ? '1' : activeViewsLabel}
-                      </span>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onAudioUnlocked();
-                      onOpenComments?.(activeShort);
-                    }}
-                    aria-label="Abrir comentários e notas"
-                    className="flex items-center gap-0.5 p-1 active:scale-90 transition-transform cursor-pointer"
-                  >
-                    <MessageCircle
-                      className="w-5 h-5 text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]"
-                      aria-hidden="true"
-                    />
-                    {activeCommentCount > 0 && (
-                      <span className="text-[10.5px] font-semibold text-white tabular-nums drop-shadow">
-                        {activeCommentCount}
-                      </span>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onAudioUnlocked();
-                      setSavePopTick((t) => t + 1);
-                      onToggleSave(activeShort.id);
-                    }}
-                    aria-label={activeIsSaved ? 'Remover dos salvos' : 'Salvar vídeo'}
-                    className="p-1 active:scale-90 transition-transform cursor-pointer"
-                  >
-                    <Bookmark
-                      key={activeIsSaved ? `msaved-${savePopTick}` : 'munsaved'}
-                      className={`w-5 h-5 drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)] ${
-                        activeIsSaved
-                          ? 'fill-[#FACE15] text-[#FACE15] tiktok-action-pop'
-                          : 'text-white'
-                      }`}
-                      aria-hidden="true"
-                    />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onAudioUnlocked();
-                      onShare(activeShort);
-                    }}
-                    aria-label="Compartilhar e mais opções"
-                    className="p-1 active:scale-90 transition-transform cursor-pointer"
-                  >
-                    <Forward
-                      className="w-5 h-5 text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]"
-                      aria-hidden="true"
-                    />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onOpenChannel?.(activeShort);
-                    }}
-                    aria-label={`Som original de ${activeShort.channelTitle}`}
-                    className="w-6.5 h-6.5 rounded-full bg-[radial-gradient(circle,#27272a_0%,#111_55%,#3f3f46_100%)] p-[4px] border border-white/25 shrink-0 cursor-pointer shadow"
-                  >
-                    <img
-                      src={activeShort.thumbnailUrl}
-                      alt=""
-                      referrerPolicy="no-referrer"
-                      className={`w-full h-full rounded-full object-cover tiktok-disc-spin ${
-                        isPlaying ? '' : 'tiktok-disc-paused'
-                      }`}
-                    />
-                  </button>
-                </div>
-              </div>
-
-              {/* Desktop Compact Creator + Sound Single Line */}
-              <div className="hidden lg:flex pointer-events-auto items-center justify-between gap-3 min-w-0">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onOpenChannel?.(activeShort);
-                    }}
-                    className="text-[12.5px] font-display font-bold text-white hover:underline truncate drop-shadow cursor-pointer"
-                  >
-                    {formatHandle(activeShort.channelTitle)}
-                  </button>
-                  {activeShort.durationLabel && (
-                    <span className="text-[11px] font-mono tabular-nums text-zinc-200/90 shrink-0 drop-shadow">
-                      · {activeShort.durationLabel}
-                    </span>
-                  )}
-                </div>
-
+              {/* Ultra-Minimalist Icon-Only Buttons (Mobile & Landscape) */}
+              <div className="lg:hidden flex items-center gap-0.5 shrink-0">
                 <button
                   type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onOpenChannel?.(activeShort);
+                  onClick={() => {
+                    onAudioUnlocked();
+                    setLikePopTick((t) => t + 1);
+                    onToggleLike?.(activeShort);
                   }}
-                  className="inline-flex items-center gap-1 max-w-[210px] overflow-hidden text-[11px] text-white/90 hover:text-white drop-shadow cursor-pointer shrink-0"
+                  aria-label={activeIsLiked ? 'Descurtir vídeo' : 'Curtir vídeo'}
+                  className="w-7 h-7 rounded-full flex items-center justify-center active:scale-90 transition-transform cursor-pointer"
                 >
-                  <Music className="w-3 h-3 shrink-0" aria-hidden="true" />
-                  <div className="overflow-hidden whitespace-nowrap min-w-0">
-                    <span className={isPlaying ? 'tiktok-marquee-track' : 'truncate inline-block'}>
-                      <span>Som original · {activeShort.channelTitle}&nbsp;&nbsp;&nbsp;&nbsp;</span>
-                      {isPlaying && (
-                        <span aria-hidden="true">
-                          Som original · {activeShort.channelTitle}&nbsp;&nbsp;&nbsp;&nbsp;
-                        </span>
-                      )}
-                    </span>
-                  </div>
+                  <Heart
+                    key={activeIsLiked ? `mliked-${likePopTick}` : 'munliked'}
+                    className={`w-[17px] h-[17px] ${
+                      activeIsLiked
+                        ? 'fill-[#FE2C55] text-[#FE2C55] tiktok-action-pop'
+                        : 'text-zinc-200'
+                    }`}
+                    aria-hidden="true"
+                  />
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onAudioUnlocked();
+                    onOpenComments?.(activeShort);
+                  }}
+                  aria-label="Abrir notas e comentários"
+                  className="w-7 h-7 rounded-full flex items-center justify-center active:scale-90 transition-transform cursor-pointer"
+                >
+                  <MessageCircle className="w-[17px] h-[17px] text-zinc-200" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onAudioUnlocked();
+                    setSavePopTick((t) => t + 1);
+                    onToggleSave(activeShort.id);
+                  }}
+                  aria-label={activeIsSaved ? 'Remover dos salvos' : 'Salvar vídeo'}
+                  className="w-7 h-7 rounded-full flex items-center justify-center active:scale-90 transition-transform cursor-pointer"
+                >
+                  <Bookmark
+                    key={activeIsSaved ? `msaved-${savePopTick}` : 'munsaved'}
+                    className={`w-[17px] h-[17px] ${
+                      activeIsSaved
+                        ? 'fill-[#FACE15] text-[#FACE15] tiktok-action-pop'
+                        : 'text-zinc-200'
+                    }`}
+                    aria-hidden="true"
+                  />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onAudioUnlocked();
+                    onShare(activeShort);
+                  }}
+                  aria-label="Compartilhar e mais opções"
+                  className="w-7 h-7 rounded-full flex items-center justify-center active:scale-90 transition-transform cursor-pointer"
+                >
+                  <Forward className="w-[17px] h-[17px] text-zinc-200" aria-hidden="true" />
+                </button>
+                {isCompactLandscape && onEnterCleanDisplay && (
+                  <button
+                    type="button"
+                    onClick={onEnterCleanDisplay}
+                    aria-label="Tela cheia"
+                    className="w-7 h-7 rounded-full flex items-center justify-center active:scale-90 transition-transform cursor-pointer"
+                  >
+                    <Maximize2 className="w-[15px] h-[15px] text-zinc-200" aria-hidden="true" />
+                  </button>
+                )}
               </div>
             </div>
-          )}
 
-          {/* Compact Landscape bottom-right floating action buttons */}
-          {showChrome && activeShort && isCompactLandscape && (
-            <div
-              data-no-swipe="true"
-              className="absolute right-3 bottom-3 z-30 flex items-center gap-2"
-            >
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onAudioUnlocked();
-                  setLikePopTick((t) => t + 1);
-                  onToggleLike?.(activeShort);
-                }}
-                aria-label="Curtir"
-                className="w-9 h-9 rounded-full bg-black/60 backdrop-blur-md border border-white/15 flex items-center justify-center cursor-pointer"
-              >
-                <Heart
-                  className={`w-4.5 h-4.5 ${
-                    activeIsLiked ? 'fill-[#FE2C55] text-[#FE2C55]' : 'text-white'
-                  }`}
-                  aria-hidden="true"
-                />
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onAudioUnlocked();
-                  onOpenComments?.(activeShort);
-                }}
-                aria-label="Notas"
-                className="w-9 h-9 rounded-full bg-black/60 backdrop-blur-md border border-white/15 flex items-center justify-center cursor-pointer"
-              >
-                <MessageCircle className="w-4.5 h-4.5 text-white" aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onAudioUnlocked();
-                  setSavePopTick((t) => t + 1);
-                  onToggleSave(activeShort.id);
-                }}
-                aria-label="Salvar"
-                className="w-9 h-9 rounded-full bg-black/60 backdrop-blur-md border border-white/15 flex items-center justify-center cursor-pointer"
-              >
-                <Bookmark
-                  className={`w-4.5 h-4.5 ${
-                    activeIsSaved ? 'fill-[#FACE15] text-[#FACE15]' : 'text-white'
-                  }`}
-                  aria-hidden="true"
-                />
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onAudioUnlocked();
-                  onShare(activeShort);
-                }}
-                aria-label="Enviar"
-                className="w-9 h-9 rounded-full bg-black/60 backdrop-blur-md border border-white/15 flex items-center justify-center cursor-pointer"
-              >
-                <Forward className="w-4.5 h-4.5 text-white" aria-hidden="true" />
-              </button>
-            </div>
-          )}
-
-          {/* Flush Razor-Thin Progress Bar at Very Bottom Edge */}
-          <PlaybackProgressBar
-            visible={Boolean(activeShort && !hasError && !isCompactNativePip && !cleanDisplayMode)}
-            activeVideoId={activeVideoId}
-            fallbackDuration={fallbackDuration}
-            playerReady={playerReady}
-            isPlaying={isPlaying}
-            hasError={hasError}
-            isCompactLandscape={isCompactLandscape}
-            getActivePlayer={getActivePlayer}
-            onAudioUnlocked={onAudioUnlocked}
-            clockHandleRef={clockHandleRef}
-          />
-        </div>
+            {/* Expandable Hashtags & Description (only shown when user taps the title) */}
+            {activeIsExpanded && (
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 pt-0.5 border-t border-white/[0.06]">
+                {activeHashtags.map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => onSearchTag?.(tag)}
+                    className="text-[10.5px] font-semibold text-zinc-400 hover:text-white cursor-pointer"
+                  >
+                    #{tag}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => onOpenChannel?.(activeShort)}
+                  className="inline-flex items-center gap-1 text-[10.5px] text-zinc-500 hover:text-zinc-200 cursor-pointer ml-auto"
+                >
+                  <Music className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <span className="truncate max-w-[160px]">{activeShort.channelTitle}</span>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
-      {/* Desktop Authentic TikTok Right Action Rail (OUTSIDE the video card — ZERO Overlap) */}
+      {/* Desktop Ultra-Minimalist External Icon-Only Action Rail (OUTSIDE video — ZERO overlap) */}
       {showChrome && activeShort && !isCompactLandscape && (
         <div
           data-no-swipe="true"
-          className="hidden lg:flex flex-col items-center justify-end gap-4 shrink-0 w-[62px] pb-2"
+          className="hidden lg:flex flex-col items-center justify-end gap-2.5 shrink-0 w-[48px] bg-black border-l border-white/[0.06] pb-3 pt-2"
         >
-          {/* 1. Channel Avatar + Follow (+) Badge */}
-          <div className="relative mb-1.5">
+          {onEnterCleanDisplay && (
+            <button
+              type="button"
+              onClick={onEnterCleanDisplay}
+              aria-label="Tela cheia"
+              title="Tela cheia"
+              className="mb-auto w-8 h-8 rounded-full bg-white/[0.06] hover:bg-white/[0.14] flex items-center justify-center text-zinc-300 hover:text-white transition-colors cursor-pointer"
+            >
+              <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          )}
+
+          {/* Avatar + Micro Follow Badge */}
+          <div className="relative mb-1">
             <button
               type="button"
               onClick={() => onOpenChannel?.(activeShort)}
               aria-label={`Abrir canal ${activeShort.channelTitle}`}
-              className="w-12 h-12 rounded-full border-2 border-white overflow-hidden bg-zinc-900 shadow-lg cursor-pointer block"
+              className="w-8 h-8 rounded-full border border-white/40 overflow-hidden bg-zinc-900 cursor-pointer block"
             >
               <img
                 src={activeShort.thumbnailUrl}
@@ -3736,20 +3563,19 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
                     ? `Deixar de seguir ${activeShort.channelTitle}`
                     : `Seguir ${activeShort.channelTitle}`
                 }
-                className={`absolute -bottom-2 left-1/2 -translate-x-1/2 w-[22px] h-[22px] rounded-full flex items-center justify-center shadow-md transition-transform active:scale-90 cursor-pointer ${
+                className={`absolute -bottom-1.5 left-1/2 -translate-x-1/2 w-4 h-4 rounded-full flex items-center justify-center shadow transition-transform active:scale-90 cursor-pointer ${
                   activeIsFollowed ? 'bg-white text-black' : 'bg-[#FE2C55] text-white'
                 }`}
               >
                 {activeIsFollowed ? (
-                  <Check className="w-3.5 h-3.5 stroke-[3]" aria-hidden="true" />
+                  <Check className="w-2.5 h-2.5 stroke-[3.5]" aria-hidden="true" />
                 ) : (
-                  <Plus className="w-3.5 h-3.5 stroke-[3]" aria-hidden="true" />
+                  <Plus className="w-2.5 h-2.5 stroke-[3.5]" aria-hidden="true" />
                 )}
               </button>
             )}
           </div>
 
-          {/* 2. Heart (Curtir) */}
           <button
             type="button"
             onClick={() => {
@@ -3758,25 +3584,23 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
               onToggleLike?.(activeShort);
             }}
             aria-label={activeIsLiked ? 'Descurtir vídeo' : 'Curtir vídeo'}
-            className="flex flex-col items-center gap-1 cursor-pointer group"
+            title="Curtir"
+            className="relative w-8 h-8 rounded-full bg-white/[0.06] hover:bg-white/[0.14] flex items-center justify-center transition-colors active:scale-90 cursor-pointer"
           >
-            <span className="w-12 h-12 rounded-full bg-[#1f1f23] group-hover:bg-[#2a2a30] flex items-center justify-center transition-colors">
-              <Heart
-                key={activeIsLiked ? `dliked-${likePopTick}` : 'dunliked'}
-                className={`w-6 h-6 transition-transform group-active:scale-90 ${
-                  activeIsLiked
-                    ? 'fill-[#FE2C55] text-[#FE2C55] tiktok-action-pop'
-                    : 'fill-white text-white'
-                }`}
-                aria-hidden="true"
-              />
-            </span>
-            <span className="text-[11.5px] font-semibold text-zinc-200 tabular-nums">
-              {activeIsLiked ? '1' : activeViewsLabel ?? 'Curtir'}
-            </span>
+            <Heart
+              key={activeIsLiked ? `dliked-${likePopTick}` : 'dunliked'}
+              className={`w-4 h-4 ${
+                activeIsLiked
+                  ? 'fill-[#FE2C55] text-[#FE2C55] tiktok-action-pop'
+                  : 'text-zinc-200'
+              }`}
+              aria-hidden="true"
+            />
+            {(activeIsLiked || activeViewsLabel) && (
+              <span className="sr-only">{activeIsLiked ? '1' : activeViewsLabel}</span>
+            )}
           </button>
 
-          {/* 3. Comments (Notas) */}
           <button
             type="button"
             onClick={() => {
@@ -3784,20 +3608,17 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
               onOpenComments?.(activeShort);
             }}
             aria-label="Abrir comentários e notas"
-            className="flex flex-col items-center gap-1 cursor-pointer group"
+            title="Notas"
+            className="relative w-8 h-8 rounded-full bg-white/[0.06] hover:bg-white/[0.14] flex items-center justify-center transition-colors active:scale-90 cursor-pointer"
           >
-            <span className="w-12 h-12 rounded-full bg-[#1f1f23] group-hover:bg-[#2a2a30] flex items-center justify-center transition-colors">
-              <MessageCircle
-                className="w-6 h-6 fill-white text-white transition-transform group-active:scale-90"
-                aria-hidden="true"
-              />
-            </span>
-            <span className="text-[11.5px] font-semibold text-zinc-200 tabular-nums">
-              {activeCommentCount > 0 ? activeCommentCount : 'Notas'}
-            </span>
+            <MessageCircle className="w-4 h-4 text-zinc-200" aria-hidden="true" />
+            {activeCommentCount > 0 && (
+              <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-[#FE2C55] text-[9px] font-bold text-white flex items-center justify-center tabular-nums">
+                {activeCommentCount}
+              </span>
+            )}
           </button>
 
-          {/* 4. Bookmark (Salvar) */}
           <button
             type="button"
             onClick={() => {
@@ -3806,25 +3627,20 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
               onToggleSave(activeShort.id);
             }}
             aria-label={activeIsSaved ? 'Remover dos salvos' : 'Salvar vídeo'}
-            className="flex flex-col items-center gap-1 cursor-pointer group"
+            title="Salvar"
+            className="w-8 h-8 rounded-full bg-white/[0.06] hover:bg-white/[0.14] flex items-center justify-center transition-colors active:scale-90 cursor-pointer"
           >
-            <span className="w-12 h-12 rounded-full bg-[#1f1f23] group-hover:bg-[#2a2a30] flex items-center justify-center transition-colors">
-              <Bookmark
-                key={activeIsSaved ? `dsaved-${savePopTick}` : 'dunsaved'}
-                className={`w-6 h-6 transition-transform group-active:scale-90 ${
-                  activeIsSaved
-                    ? 'fill-[#FACE15] text-[#FACE15] tiktok-action-pop'
-                    : 'fill-white text-white'
-                }`}
-                aria-hidden="true"
-              />
-            </span>
-            <span className="text-[11.5px] font-semibold text-zinc-200">
-              {activeIsSaved ? 'Salvo' : 'Salvar'}
-            </span>
+            <Bookmark
+              key={activeIsSaved ? `dsaved-${savePopTick}` : 'dunsaved'}
+              className={`w-4 h-4 ${
+                activeIsSaved
+                  ? 'fill-[#FACE15] text-[#FACE15] tiktok-action-pop'
+                  : 'text-zinc-200'
+              }`}
+              aria-hidden="true"
+            />
           </button>
 
-          {/* 5. Share Arrow */}
           <button
             type="button"
             onClick={() => {
@@ -3832,23 +3648,17 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
               onShare(activeShort);
             }}
             aria-label="Compartilhar e mais opções"
-            className="flex flex-col items-center gap-1 cursor-pointer group"
+            title="Enviar"
+            className="w-8 h-8 rounded-full bg-white/[0.06] hover:bg-white/[0.14] flex items-center justify-center transition-colors active:scale-90 cursor-pointer"
           >
-            <span className="w-12 h-12 rounded-full bg-[#1f1f23] group-hover:bg-[#2a2a30] flex items-center justify-center transition-colors">
-              <Forward
-                className="w-6 h-6 fill-white text-white transition-transform group-active:scale-90"
-                aria-hidden="true"
-              />
-            </span>
-            <span className="text-[11.5px] font-semibold text-zinc-200">Enviar</span>
+            <Forward className="w-4 h-4 text-zinc-200" aria-hidden="true" />
           </button>
 
-          {/* 6. Spinning TikTok Audio Vinyl Disc */}
           <button
             type="button"
             onClick={() => onOpenChannel?.(activeShort)}
             aria-label={`Som original de ${activeShort.channelTitle}`}
-            className="mt-0.5 w-11 h-11 rounded-full bg-[radial-gradient(circle,#27272a_0%,#111_55%,#3f3f46_100%)] p-[7px] border border-white/15 shadow-lg cursor-pointer shrink-0"
+            className="mt-0.5 w-7 h-7 rounded-full bg-[radial-gradient(circle,#27272a_0%,#111_55%,#3f3f46_100%)] p-[4px] border border-white/15 cursor-pointer shrink-0"
           >
             <img
               src={activeShort.thumbnailUrl}

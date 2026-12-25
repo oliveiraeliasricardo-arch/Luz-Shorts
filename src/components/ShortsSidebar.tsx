@@ -91,7 +91,7 @@ export const ShortsSidebar: React.FC<ShortsSidebarProps> = React.memo(({
   ];
 
   return (
-    <aside className="hidden lg:flex flex-col w-[224px] shrink-0 sticky top-[60px] h-[calc(100vh-60px)] overflow-y-auto no-scrollbar py-4 px-2 border-r border-white/[0.06] bg-black">
+    <aside className="hidden lg:flex flex-col w-[192px] shrink-0 sticky top-[50px] h-[calc(100vh-50px)] overflow-y-auto no-scrollbar py-3 px-2 border-r border-white/[0.06] bg-black">
       <nav aria-label="Menu principal" className="space-y-0.5">
         {navItems.map(({ key, label, Icon, active, onClick, meta }) => (
           <button

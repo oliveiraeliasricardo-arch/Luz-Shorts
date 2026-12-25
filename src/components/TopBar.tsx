@@ -35,7 +35,7 @@ export const TopBar: React.FC<TopBarProps> = React.memo(({
   onOpenNotifications,
 }) => {
   return (
-    <header className="hidden lg:flex shrink-0 sticky top-0 z-30 h-[60px] bg-black/95 backdrop-blur-md border-b border-white/[0.08] px-6 items-center justify-between gap-8">
+    <header className="hidden lg:flex shrink-0 sticky top-0 z-30 h-[50px] bg-black border-b border-white/[0.06] px-5 items-center justify-between gap-6">
       {/* Brand mark with subtle TikTok-inspired dual-edge emblem */}
       <a
         href="/"
