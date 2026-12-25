@@ -2599,7 +2599,7 @@ async function fetchCategoryDiscoveryPage(
     state.seenIds
   );
   let matched = webFound.filter((item) => item.category === targetCategory);
-  if (matched.length < 4 && webFilter !== 'relevance') {
+  if (matched.length === 0 && webFilter !== 'relevance') {
     const relFound = await fetchYoutubeWebSearch(
       isYoutubeApiUsable(apiKey) ? apiKey : '',
       query,
@@ -4872,160 +4872,207 @@ export async function getMoreChristianShorts(options: {
     }
   };
 
-  if (rssPage <= 2) {
-    const rssItems = await fetchFromCuratedRss(rssPage);
-    for (const item of rssItems) {
-      pushFallbackItem(item);
+  // 1) Serve unseen verified items already sitting in cachedCatalog FIRST for instant, zero-timeout pagination
+  const targetBatchSize = validCat === 'pregacoes' ? 20 : validCat === 'testemunhos' ? 16 : 20;
+  const fallbackCats: ContentCategory[] = validCat
+    ? [validCat]
+    : ['pregacoes', 'shorts', 'escola_sabatina', 'louvores', 'testemunhos'];
+  for (const item of cachedCatalog?.items ?? []) {
+    if (!fallbackCats.includes(item.category)) continue;
+    if (
+      !isWithinCategoryDuration(
+        item.category,
+        item.durationSeconds,
+        item.title,
+        item.channelId,
+        false
+      )
+    ) {
+      continue;
     }
+    pushFallbackItem(item);
+    if (fresh.length >= targetBatchSize) break;
   }
-  if (fresh.length < 18 || rssPage > 2 || (validCat === 'pregacoes' && fallbackActorCounts.size < 6)) {
-    const discoveryCats: ContentCategory[] = validCat
-      ? [validCat, validCat, validCat]
-      : [...ALL_DISCOVERY_ROTATION];
-    const settledDiscovery = await Promise.allSettled(
-      discoveryCats.map((cat) => fetchCategoryDiscoveryPage('', cat, state))
-    );
-    for (const r of settledDiscovery) {
-      if (r.status !== 'fulfilled') continue;
-      for (const item of r.value) {
+
+  // Pull overflow immediately if cachedCatalog had plenty of same-channel unseen items
+  if (fresh.length < 14 && fallbackOverflow.length > 0) {
+    const remainingOverflow: ChristianShort[] = [];
+    for (const item of fallbackOverflow) {
+      if (fresh.length < targetBatchSize && !isSeenInSession(item)) {
+        markSeenInSession(item);
+        fresh.push(item);
+      } else {
+        remainingOverflow.push(item);
+      }
+    }
+    fallbackOverflow.length = 0;
+    fallbackOverflow.push(...remainingOverflow);
+  }
+
+  // 2) Only hit RSS & live YouTube discovery when cachedCatalog didn't satisfy the batch
+  const newlyDiscoveredToCache: ChristianShort[] = [];
+  if (fresh.length < 12) {
+    if (rssPage <= 2) {
+      const rssItems = await fetchFromCuratedRss(rssPage, 2600, { maxWatchChecks: 6 });
+      for (const item of rssItems) {
+        newlyDiscoveredToCache.push(item);
         pushFallbackItem(item);
       }
     }
-    if (validCat && fresh.length < 8) {
-      const targetWaveCats: ContentCategory[] = [validCat, validCat, validCat] as ContentCategory[];
-      const secondWave = await Promise.allSettled(
-        targetWaveCats.map((cat) => fetchCategoryDiscoveryPage('', cat, state))
+    if (fresh.length < 12 || (validCat === 'pregacoes' && fallbackActorCounts.size < 4)) {
+      const discoveryCats: ContentCategory[] = validCat
+        ? [validCat, validCat, validCat]
+        : [...ALL_DISCOVERY_ROTATION];
+      const settledDiscovery = await Promise.allSettled(
+        discoveryCats.map((cat) => fetchCategoryDiscoveryPage('', cat, state))
       );
-      for (const r of secondWave) {
+      for (const r of settledDiscovery) {
         if (r.status !== 'fulfilled') continue;
         for (const item of r.value) {
+          newlyDiscoveredToCache.push(item);
           pushFallbackItem(item);
         }
       }
-    }
-  }
-  if (validCat === 'louvores' || isAllFeed) {
-    const minFallbackHinario = validCat === 'louvores' ? 2 : 1;
-    if (fresh.filter(isNovoHinarioAdventistaItem).length < minFallbackHinario) {
-      const hPid =
-        NOVO_HINARIO_PLAYLISTS[(rssPage + requestEntropy) % NOVO_HINARIO_PLAYLISTS.length];
-      try {
-        const hRes = await fetch(
-          `https://www.youtube.com/feeds/videos.xml?playlist_id=${hPid}`,
-          {
-            headers: { 'User-Agent': 'Mozilla/5.0 (compatible; GracaPlay/1.0)' },
-            signal: AbortSignal.timeout(2200),
+      if (fresh.length < 10 && fallbackOverflow.length > 0) {
+        const remainingOverflow: ChristianShort[] = [];
+        for (const item of fallbackOverflow) {
+          if (fresh.length < targetBatchSize && !isSeenInSession(item)) {
+            markSeenInSession(item);
+            fresh.push(item);
+          } else {
+            remainingOverflow.push(item);
           }
+        }
+        fallbackOverflow.length = 0;
+        fallbackOverflow.push(...remainingOverflow);
+      }
+      if (validCat && fresh.length < (validCat === 'escola_sabatina' ? 3 : 6)) {
+        const secondWaveCats: ContentCategory[] =
+          validCat === 'escola_sabatina' ? [validCat] : [validCat, validCat];
+        const secondWave = await Promise.allSettled(
+          secondWaveCats.map((cat) => fetchCategoryDiscoveryPage('', cat, state))
         );
-        if (hRes.ok) {
-          const hXml = await hRes.text();
-          if (hXml.includes('<entry>')) {
-            const hItems = parseChannelRssXml(
-              hXml,
-              {
-                id: 'UCQhkLOO40bmTMeLcbspKW8A',
-                title: 'Novo Hinário Adventista',
-                doctrineScope: 'adventista',
-                defaultCategory: 'louvores',
-                allowInCategories: ['louvores'],
-              },
-              false,
-              true
-            );
-            for (const item of hItems) pushFallbackItem(item);
+        for (const r of secondWave) {
+          if (r.status !== 'fulfilled') continue;
+          for (const item of r.value) {
+            newlyDiscoveredToCache.push(item);
+            pushFallbackItem(item);
           }
         }
-      } catch {
-        // Ignore transient RSS timeout
       }
+    }
+    if (validCat === 'louvores' || isAllFeed) {
+      const minFallbackHinario = validCat === 'louvores' ? 2 : 1;
       if (fresh.filter(isNovoHinarioAdventistaItem).length < minFallbackHinario) {
-        const hinarioQueries = [
-          'novo hinário adventista oficial hino',
-          'novo hinário adventista hino 100',
-          'novo hinário adventista hino 200',
-          'novo hinário adventista hino 300',
-          'novo hinário adventista hino 400',
-          'novo hinário adventista hino 500',
-          'novo hinário adventista letra cpb',
-        ];
-        const hQuery = hinarioQueries[(rssPage + requestEntropy) % hinarioQueries.length];
-        const webHinario = await fetchYoutubeWebSearch(
-          '',
-          hQuery,
-          'louvores',
-          rssPage % 2 === 0 ? 'relevance' : 'year',
-          state.seenIds
-        ).catch(() => [] as ChristianShort[]);
-        for (const item of webHinario) {
-          if (isNovoHinarioAdventistaItem(item)) pushFallbackItem(item);
+        const hPid =
+          NOVO_HINARIO_PLAYLISTS[(rssPage + requestEntropy) % NOVO_HINARIO_PLAYLISTS.length];
+        try {
+          const hRes = await fetch(
+            `https://www.youtube.com/feeds/videos.xml?playlist_id=${hPid}`,
+            {
+              headers: { 'User-Agent': 'Mozilla/5.0 (compatible; GracaPlay/1.0)' },
+              signal: AbortSignal.timeout(2200),
+            }
+          );
+          if (hRes.ok) {
+            const hXml = await hRes.text();
+            if (hXml.includes('<entry>')) {
+              const hItems = parseChannelRssXml(
+                hXml,
+                {
+                  id: 'UCQhkLOO40bmTMeLcbspKW8A',
+                  title: 'Novo Hinário Adventista',
+                  doctrineScope: 'adventista',
+                  defaultCategory: 'louvores',
+                  allowInCategories: ['louvores'],
+                },
+                false,
+                true
+              );
+              for (const item of hItems) {
+                newlyDiscoveredToCache.push(item);
+                pushFallbackItem(item);
+              }
+            }
+          }
+        } catch {
+          // Ignore transient RSS timeout
+        }
+        if (fresh.filter(isNovoHinarioAdventistaItem).length < minFallbackHinario) {
+          const hinarioQueries = [
+            'novo hinário adventista oficial hino',
+            'novo hinário adventista hino 100',
+            'novo hinário adventista hino 200',
+            'novo hinário adventista hino 300',
+            'novo hinário adventista hino 400',
+            'novo hinário adventista hino 500',
+            'novo hinário adventista letra cpb',
+          ];
+          const hQuery = hinarioQueries[(rssPage + requestEntropy) % hinarioQueries.length];
+          const webHinario = await fetchYoutubeWebSearch(
+            '',
+            hQuery,
+            'louvores',
+            rssPage % 2 === 0 ? 'relevance' : 'year',
+            state.seenIds
+          ).catch(() => [] as ChristianShort[]);
+          for (const item of webHinario) {
+            if (isNovoHinarioAdventistaItem(item)) {
+              newlyDiscoveredToCache.push(item);
+              pushFallbackItem(item);
+            }
+          }
         }
       }
     }
   }
-  if (fresh.length < 8 && fallbackOverflow.length > 0) {
+
+  // Persist all newly discovered items (including overflow) into cachedCatalog so future requests stay fast
+  if (newlyDiscoveredToCache.length > 0 && cachedCatalog) {
+    cachedCatalog.items = mergeIntoCatalogPool(newlyDiscoveredToCache, cachedCatalog.items);
+  }
+  if (fresh.length < 10 && fallbackOverflow.length > 0) {
     for (const item of fallbackOverflow) {
-      if (fresh.length >= 16) break;
+      if (fresh.length >= targetBatchSize) break;
       if (!isSeenInSession(item)) {
         markSeenInSession(item);
         fresh.push(item);
       }
     }
   }
-  let safeFresh = await filterOutUpcomingUnverifiedItems(
-    fresh.filter(
-      (item) =>
-        !isUpcomingOrPremiereEntry(item.title, item.description, item.publishedAt) &&
-        isCurrentDayEligibleItem(item)
-    ),
-    { maxChecks: 48 }
+
+  const eligibleFresh = fresh.filter(
+    (item) =>
+      !isUpcomingOrPremiereEntry(item.title, item.description, item.publishedAt) &&
+      isCurrentDayEligibleItem(item)
   );
+  // Bound synchronous watch-page verification so /api/shorts/more never stalls past client timeouts;
+  // verify any remaining null-duration items asynchronously in background.
+  let safeFresh = await filterOutUpcomingUnverifiedItems(eligibleFresh, { maxChecks: 8 });
+  const unverifiedTail = eligibleFresh.filter((item) => item.durationSeconds == null);
+  if (unverifiedTail.length > 8) {
+    void filterOutUpcomingUnverifiedItems(unverifiedTail, { maxChecks: 24 });
+  }
 
-  // Strictly pull unseen reserve items from catalog or fresh discovery without EVER recycling seen items
-  if (safeFresh.length === 0) {
-    const fallbackCats: ContentCategory[] = validCat
-      ? [validCat]
-      : ['pregacoes', 'shorts', 'escola_sabatina', 'louvores', 'testemunhos'];
-    const unseenReserve: ChristianShort[] = [];
-    for (const item of cachedCatalog?.items ?? []) {
-      if (!fallbackCats.includes(item.category)) continue;
-      if (isSeenInSession(item)) continue;
-      if (isUpcomingOrPremiereEntry(item.title, item.description, item.publishedAt)) continue;
-      if (!isCurrentDayEligibleItem(item)) continue;
-      if (
-        !isWithinCategoryDuration(
-          item.category,
-          item.durationSeconds,
-          item.title,
-          item.channelId,
-          false
-        )
-      ) {
-        continue;
-      }
-      markSeenInSession(item);
-      unseenReserve.push(item);
-      if (unseenReserve.length >= 16) break;
+  // Final emergency reserve fetch strictly for unseen items (never recycling seen items)
+  if (safeFresh.length === 0 && validCat === 'escola_sabatina') {
+    const emergencySabbath = await fetchSabbathSchoolRssFeeds(2500, { maxWatchChecks: 6 }).catch(
+      () => [] as ChristianShort[]
+    );
+    if (emergencySabbath.length > 0 && cachedCatalog) {
+      cachedCatalog.items = mergeIntoCatalogPool(emergencySabbath, cachedCatalog.items);
     }
-
-    if (unseenReserve.length > 0) {
-      safeFresh = await filterOutUpcomingUnverifiedItems(unseenReserve, { maxChecks: 20 });
-    } else if (validCat === 'escola_sabatina') {
-      const emergencySabbath = await fetchSabbathSchoolRssFeeds(2200, { maxWatchChecks: 8 }).catch(
-        () => [] as ChristianShort[]
-      );
-      if (emergencySabbath.length > 0 && cachedCatalog) {
-        cachedCatalog.items = mergeIntoCatalogPool(emergencySabbath, cachedCatalog.items);
-      }
-      for (const item of emergencySabbath) {
-        if (isSeenInSession(item)) continue;
-        markSeenInSession(item);
-        safeFresh.push(item);
-        if (safeFresh.length >= 14) break;
-      }
+    for (const item of emergencySabbath) {
+      if (isSeenInSession(item)) continue;
+      markSeenInSession(item);
+      safeFresh.push(item);
+      if (safeFresh.length >= 14) break;
     }
   }
 
   const diverse = buildDiverseFeed(safeFresh, true, effectiveSeed);
+
+  const hasMoreFallback = !(validCat === 'escola_sabatina' && diverse.length === 0);
 
   return formatFilteredResponse(
     diverse,
@@ -5034,7 +5081,7 @@ export async function getMoreChristianShorts(options: {
     fetchedAt,
     options.category,
     '',
-    true,
+    hasMoreFallback,
     cursor
   );
 }

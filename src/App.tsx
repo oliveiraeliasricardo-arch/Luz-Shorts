@@ -72,9 +72,10 @@ const LEGACY_SAVED_STORAGE_KEY = 'luz_shorts_saved_ids_v1';
 const LEGACY_SEEN_STORAGE_KEY = 'luz_shorts_seen_ids_v1';
 const MAX_SEEN_IDS = 20000;
 const MAX_SEEN_TITLES = 15000;
-const MAX_SURFACED_TOP_IDS = 80;
 const MAX_CACHED_FEED_ITEMS = 270;
 const FEED_CACHE_MAX_AGE_MS = 10 * 60 * 1000;
+const EMPTY_ID_LIST: string[] = [];
+const EMPTY_ID_SET = new Set<string>();
 
 const MAIN_ALL_CATEGORIES: ContentCategory[] = [
   'pregacoes',
@@ -214,26 +215,6 @@ function prioritizeAndShuffleFeed(
     seenTitleKeys
   );
   return buildFreshnessTieredFeed(unseenFresh, true);
-}
-
-function extractSessionTopIds(items: ChristianShort[]): string[] {
-  const picked = new Set<string>();
-  const headNonFeliz = items.filter((i) => i.category !== 'feliz7play');
-  headNonFeliz.slice(0, 10).forEach((item, idx) => {
-    if (item.category !== 'escola_sabatina' || idx < 3) {
-      picked.add(item.id);
-    }
-  });
-  for (const cat of ALL_CONTENT_CATEGORIES) {
-    // Keep bounded weekly Escola Sabatina lessons out of speculative background top-ID retirement
-    if (cat === 'escola_sabatina') continue;
-    const catItems = items.filter((item) => item.category === cat);
-    const takeCount = catItems.length <= 6 ? Math.min(2, catItems.length) : 4;
-    for (const item of catItems.slice(0, takeCount)) {
-      picked.add(item.id);
-    }
-  }
-  return Array.from(picked).slice(0, 36);
 }
 
 const MOBILE_FILTERS: Array<{ id: ShortCategory; label: string }> = [
@@ -700,24 +681,19 @@ function buildInstantBootUnseenState(startupHint: NotificationVideoHint | null):
   }
 
   const initialSeen = readStoredIdList(SEEN_STORAGE_KEY, LEGACY_SEEN_STORAGE_KEY);
-  const initialTop = readStoredIdList(LAST_SESSION_TOP_KEY);
   const initialTitles = readStoredIdList(SEEN_TITLES_STORAGE_KEY);
 
-  const retiredPrevTop = extractSessionTopIds(cachedRaw);
-  const updatedLastTop = Array.from(new Set([...retiredPrevTop, ...initialTop])).slice(
-    0,
-    MAX_SURFACED_TOP_IDS
-  );
+  // Clear legacy speculative top-ID bucket so previously unwatched videos are never trapped out of the feed
   try {
-    localStorage.setItem(LAST_SESSION_TOP_KEY, JSON.stringify(updatedLastTop));
+    localStorage.removeItem(LAST_SESSION_TOP_KEY);
   } catch {
-    // Ignore storage quota errors
+    // Ignore storage errors
   }
 
   const freshReserve = filterFreshUnseenItems(
     cachedRaw,
     initialSeen,
-    updatedLastTop,
+    EMPTY_ID_LIST,
     initialTitles
   );
 
@@ -726,7 +702,7 @@ function buildInstantBootUnseenState(startupHint: NotificationVideoHint | null):
     writeCachedFeedSnapshot(
       diverseReserve,
       new Set(initialSeen),
-      new Set(updatedLastTop),
+      EMPTY_ID_SET,
       new Set(initialTitles),
       { immediate: true }
     );
@@ -840,7 +816,6 @@ export function App() {
   const seenIdsSetRef = useRef<Set<string>>(new Set(seenIdsRef.current));
   const seenTitleKeysRef = useRef<string[]>(readStoredIdList(SEEN_TITLES_STORAGE_KEY));
   const seenTitleKeysSetRef = useRef<Set<string>>(new Set(seenTitleKeysRef.current));
-  const lastSessionTopRef = useRef<string[]>(readStoredIdList(LAST_SESSION_TOP_KEY));
   const savedShortsByIdRef = useRef<Record<string, ChristianShort>>(savedShortsById);
   const allShortsRef = useRef<ChristianShort[]>(allShorts);
   const remoteSearchShortsRef = useRef<ChristianShort[] | null>(remoteSearchShorts);
@@ -852,6 +827,9 @@ export function App() {
   const categoryCursorsRef = useRef<Record<string, string | null>>({});
   const fetchedCategoryBatchRef = useRef<Set<string>>(new Set());
   const emptyRetryCountRef = useRef(0);
+  const networkRetryCountRef = useRef(0);
+  const paginationRetryTimerRef = useRef<number | null>(null);
+  const warmupTimerRef = useRef<number | null>(null);
   const allBalanceRetryCountRef = useRef(0);
   const consecutiveUnplayableRef = useRef(0);
   const isLoadingMoreRef = useRef(false);
@@ -1211,19 +1189,6 @@ export function App() {
     };
   }, []);
 
-  const persistNextSessionTopIds = useCallback((ids: string[], updateInMemoryRef = false) => {
-    const next = Array.from(new Set([...ids, ...lastSessionTopRef.current])).slice(
-      0,
-      MAX_SURFACED_TOP_IDS
-    );
-    if (updateInMemoryRef) {
-      lastSessionTopRef.current = next;
-    }
-    scheduleDeferredStorageWrite(LAST_SESSION_TOP_KEY, () => {
-      localStorage.setItem(LAST_SESSION_TOP_KEY, JSON.stringify(next));
-    });
-  }, []);
-
   const compliantBackupRef = useRef<ChristianShort[]>([]);
 
   const markShortsSeenBatch = useCallback(
@@ -1341,7 +1306,7 @@ export function App() {
     const nextItems = prioritizeAndShuffleFeed(
       currentList,
       seenIdsRef.current,
-      lastSessionTopRef.current,
+      EMPTY_ID_LIST,
       seenTitleKeysRef.current,
       compliantBackupRef.current
     );
@@ -1351,7 +1316,7 @@ export function App() {
     writeCachedFeedSnapshot(
       nextItems,
       seenIdsSetRef.current,
-      new Set(lastSessionTopRef.current),
+      EMPTY_ID_SET,
       seenTitleKeysSetRef.current
     );
   }, []);
@@ -1363,12 +1328,11 @@ export function App() {
       const unseenFresh = filterFreshUnseenItems(
         playableOnly,
         seenIdsRef.current,
-        lastSessionTopRef.current,
+        EMPTY_ID_LIST,
         seenTitleKeysRef.current
       );
       const items = buildFreshnessTieredFeed(unseenFresh, true);
-      const nextSessionTop = extractSessionTopIds(items);
-      return { items, nextSessionTop };
+      return { items };
     },
     [rememberCompliantItems]
   );
@@ -1379,8 +1343,7 @@ export function App() {
       forceRefresh: boolean,
       preserveActivePlayback: boolean
     ) => {
-      const { items: orderedItems, nextSessionTop } = orderResponseItems(data.items);
-      persistNextSessionTopIds(nextSessionTop, false);
+      const { items: orderedItems } = orderResponseItems(data.items);
 
       let items = orderedItems;
       if (forceRefresh) {
@@ -1457,7 +1420,7 @@ export function App() {
         writeCachedFeedSnapshot(
           merged,
           seenIdsSetRef.current,
-          new Set(lastSessionTopRef.current),
+          EMPTY_ID_SET,
           seenTitleKeysSetRef.current
         );
         allShortsRef.current = merged;
@@ -1494,7 +1457,7 @@ export function App() {
       writeCachedFeedSnapshot(
         items,
         seenIdsSetRef.current,
-        new Set(lastSessionTopRef.current),
+        EMPTY_ID_SET,
         seenTitleKeysSetRef.current
       );
       allShortsRef.current = items;
@@ -1520,7 +1483,7 @@ export function App() {
         feedRef.current.scrollTo({ top: 0, behavior: 'auto' });
       }
     },
-    [orderResponseItems, persistNextSessionTopIds, resolveDeepLinkShort]
+    [orderResponseItems, resolveDeepLinkShort]
   );
 
   const loadShorts = useCallback(
@@ -1546,7 +1509,6 @@ export function App() {
         const excludeIds = Array.from(
           new Set([
             ...seenIdsRef.current.slice(0, 14000),
-            ...lastSessionTopRef.current.slice(0, MAX_SURFACED_TOP_IDS),
             ...(forceRefresh ? allShortsRef.current.slice(0, 300).map((i) => i.id) : []),
           ])
         ).slice(0, 16000);
@@ -1627,7 +1589,7 @@ export function App() {
               ? prioritizeAndShuffleFeed(
                   offlineSnapshot,
                   seenIdsRef.current,
-                  lastSessionTopRef.current,
+                  EMPTY_ID_LIST,
                   seenTitleKeysRef.current
                 )
               : [];
@@ -1659,31 +1621,18 @@ export function App() {
   );
 
   useEffect(() => {
-    if (!bootedFromInstantReserveRef.current) {
-      // Retire any remaining surfaced opening items from a small previous session snapshot
-      // before requesting fresh videos so app open never repeats previous-session top videos.
-      const previousCache = readCachedFeedSnapshot();
-      if (previousCache.length > 0) {
-        const openingIds = previousCache
-          .filter((item) => item.id !== pinnedVideoIdRef.current)
-          .slice(0, 12)
-          .map((item) => item.id);
-        if (openingIds.length > 0) {
-          persistNextSessionTopIds(openingIds, true);
-        }
-        try {
-          localStorage.removeItem(FEED_CACHE_STORAGE_KEY);
-        } catch {
-          // Ignore storage errors
-        }
-      }
-    } else {
+    try {
+      localStorage.removeItem(LAST_SESSION_TOP_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+    if (bootedFromInstantReserveRef.current) {
       bootedFromInstantReserveRef.current = false;
     }
     // Pre-warm YouTube IFrame Player API immediately on mount for faster first playback
     loadYouTubeIframeApi().catch(() => {});
     void loadShorts(false);
-  }, [loadShorts, persistNextSessionTopIds]);
+  }, [loadShorts]);
 
   // Continuous background catalog refresh every 2.5 minutes while app is active
   // so the user always sees newly published videos without pulling to refresh manually
@@ -2080,7 +2029,6 @@ export function App() {
       const combinedExclude = Array.from(
         new Set([
           ...seenIdsRef.current.slice(0, 14000),
-          ...(isLiveSearch ? [] : lastSessionTopRef.current.slice(0, MAX_SURFACED_TOP_IDS)),
           ...(isLiveSearch
             ? (currentRemoteSearch ?? []).map((i) => i.id)
             : allShortsRef.current.map((i) => i.id)),
@@ -2106,7 +2054,7 @@ export function App() {
             seed,
             random_offset: randomOffset,
           }),
-          signal: AbortSignal.timeout(10000),
+          signal: AbortSignal.timeout(18000),
         });
         const contentType = res.headers.get('content-type') || '';
         if (res.ok && contentType.includes('application/json')) {
@@ -2132,7 +2080,7 @@ export function App() {
               seed,
               random_offset: randomOffset,
             }),
-            signal: AbortSignal.timeout(10000),
+            signal: AbortSignal.timeout(15000),
           });
           const fbType = fallbackRes.headers.get('content-type') || '';
           if (fallbackRes.ok && fbType.includes('application/json')) {
@@ -2157,7 +2105,21 @@ export function App() {
         }
       }
 
-      if (!data) return;
+      if (!data) {
+        if (!isLiveSearch && networkRetryCountRef.current < 3) {
+          networkRetryCountRef.current += 1;
+          const delayMs = 1500 * networkRetryCountRef.current;
+          if (paginationRetryTimerRef.current !== null) {
+            window.clearTimeout(paginationRetryTimerRef.current);
+          }
+          paginationRetryTimerRef.current = window.setTimeout(() => {
+            paginationRetryTimerRef.current = null;
+            setPaginationRetryTick((t) => t + 1);
+          }, delayMs);
+        }
+        return;
+      }
+      networkRetryCountRef.current = 0;
 
       if (isLiveSearch) {
         const seenIdSet = seenIdsSetRef.current;
@@ -2189,14 +2151,12 @@ export function App() {
         const playableIncoming = data.items.filter(isCurrentDayPlayableItem);
         rememberCompliantItems(playableIncoming);
         const seenSet = seenIdsSetRef.current;
-        const surfacedSet = new Set(lastSessionTopRef.current);
-        const surfacedListForFilter = lastSessionTopRef.current;
         const seenTitleSet = seenTitleKeysSetRef.current;
         const existingAll = new Set(allShortsRef.current.map((i) => i.id));
         const freshCount = playableIncoming.filter(
           (i) =>
             !existingAll.has(i.id) &&
-            !isItemRetired(i, seenSet, surfacedSet, seenTitleSet)
+            !isItemRetired(i, seenSet, EMPTY_ID_SET, seenTitleSet)
         ).length;
         const currentVisible = visibleShortsRef.current;
         const currentIdx = activeIndexRef.current;
@@ -2232,21 +2192,21 @@ export function App() {
               (i) =>
                 !existing.has(i.id) &&
                 !headIds.has(i.id) &&
-                !isItemRetired(i, seenSet, surfacedSet, seenTitleSet) &&
+                !isItemRetired(i, seenSet, EMPTY_ID_SET, seenTitleSet) &&
                 !getItemTitleKeys(i.title, i.category).some((k) => headTitles.has(k))
             );
             const filteredTail = tail.filter(
               (i) =>
                 isCurrentDayPlayableItem(i) &&
                 !headIds.has(i.id) &&
-                !isItemRetired(i, seenSet, surfacedSet, seenTitleSet) &&
+                !isItemRetired(i, seenSet, EMPTY_ID_SET, seenTitleSet) &&
                 !getItemTitleKeys(i.title, i.category).some((k) => headTitles.has(k))
             );
 
             const tailUnseenCombined = filterFreshUnseenItems(
               [...filteredIncoming, ...filteredTail],
               seenIdsRef.current,
-              surfacedListForFilter,
+              EMPTY_ID_LIST,
               seenTitleKeysRef.current
             );
             const nextAll = [
@@ -2257,7 +2217,7 @@ export function App() {
             writeCachedFeedSnapshot(
               nextAll,
               seenIdsSetRef.current,
-              new Set(lastSessionTopRef.current),
+              EMPTY_ID_SET,
               seenTitleKeysSetRef.current
             );
             return nextAll;
@@ -2265,17 +2225,24 @@ export function App() {
           categoryCursorsRef.current[activeCategory] = data.nextCursor ?? null;
           const nextHasMore =
             activeCategory === 'escola_sabatina' &&
+            visibleShortsRef.current.length > 0 &&
             freshCount === 0 &&
-            emptyRetryCountRef.current >= 2
+            emptyRetryCountRef.current >= 4
               ? false
               : Boolean(data.hasMore);
           setHasMoreByCategory((prev) => ({
             ...prev,
             [activeCategory]: nextHasMore,
           }));
-          if (freshCount === 0 && nextHasMore && emptyRetryCountRef.current < 4) {
+          if (freshCount === 0 && nextHasMore && emptyRetryCountRef.current < 5) {
             emptyRetryCountRef.current += 1;
-            setPaginationRetryTick((t) => t + 1);
+            if (paginationRetryTimerRef.current !== null) {
+              window.clearTimeout(paginationRetryTimerRef.current);
+            }
+            paginationRetryTimerRef.current = window.setTimeout(() => {
+              paginationRetryTimerRef.current = null;
+              setPaginationRetryTick((t) => t + 1);
+            }, 900);
           } else {
             emptyRetryCountRef.current = 0;
           }
@@ -2288,7 +2255,17 @@ export function App() {
         }
       }
     } catch {
-      // Fail silently; user can keep watching current items or pull to refresh
+      if (!isLiveSearch && networkRetryCountRef.current < 3) {
+        networkRetryCountRef.current += 1;
+        const delayMs = 1500 * networkRetryCountRef.current;
+        if (paginationRetryTimerRef.current !== null) {
+          window.clearTimeout(paginationRetryTimerRef.current);
+        }
+        paginationRetryTimerRef.current = window.setTimeout(() => {
+          paginationRetryTimerRef.current = null;
+          setPaginationRetryTick((t) => t + 1);
+        }, delayMs);
+      }
     } finally {
       isLoadingMoreRef.current = false;
       setIsLoadingMore(false);
@@ -2346,6 +2323,19 @@ export function App() {
 
   const missingCatTopUpInFlightRef = useRef<Set<ContentCategory>>(new Set());
 
+  useEffect(() => {
+    return () => {
+      if (paginationRetryTimerRef.current !== null) {
+        window.clearTimeout(paginationRetryTimerRef.current);
+        paginationRetryTimerRef.current = null;
+      }
+      if (warmupTimerRef.current !== null) {
+        window.clearTimeout(warmupTimerRef.current);
+        warmupTimerRef.current = null;
+      }
+    };
+  }, []);
+
   // Automatically load more videos from YouTube as unseen videos run low or the user approaches the end of any feed,
   // and fetch a fresh YouTube batch once whenever switching into a specific category or when any category hits 0.
   useEffect(() => {
@@ -2387,14 +2377,19 @@ export function App() {
 
     // When switching to a category that already has plenty of fresh unseen videos,
     // wait until the new video starts cleanly before running background batch warmup.
+    // Keep the timer in a ref so rapid swiping does not keep canceling and starving background loading.
     if (needsCategoryWarmup || (!trimmedSubmittedSearch && !isDailySabbathSettled && unseenCount < 25)) {
-      const warmupTimer = window.setTimeout(() => {
-        if (needsCategoryWarmup) {
-          fetchedCategoryBatchRef.current.add(activeCategory);
-        }
-        loadMoreShorts();
-      }, 1500);
-      return () => window.clearTimeout(warmupTimer);
+      if (warmupTimerRef.current === null) {
+        const scheduledCat = activeCategory;
+        const scheduledNeedsWarmup = needsCategoryWarmup;
+        warmupTimerRef.current = window.setTimeout(() => {
+          warmupTimerRef.current = null;
+          if (scheduledNeedsWarmup && activeCategoryRef.current === scheduledCat) {
+            fetchedCategoryBatchRef.current.add(scheduledCat);
+          }
+          loadMoreShorts();
+        }, 1200);
+      }
     }
   }, [
     activeIndex,
@@ -2424,38 +2419,44 @@ export function App() {
     for (const cat of targets.slice(0, 2)) {
       missingCatTopUpInFlightRef.current.add(cat);
       const { seed, randomOffset } = createFeedRequestSeed();
+      const catCursor = categoryCursorsRef.current[cat] ?? undefined;
       const excludeIds = Array.from(
         new Set([
           ...seenIdsRef.current.slice(0, 14000),
-          ...(cat === 'escola_sabatina' ? [] : lastSessionTopRef.current.slice(0, MAX_SURFACED_TOP_IDS)),
           ...allShortsRef.current.map((i) => i.id),
         ])
       ).slice(0, 16000);
       const excludeTitles = seenTitleKeysRef.current.slice(0, 10000);
+      let hadAdditions = false;
 
       void fetch(`${API_BASE_URL}/api/shorts/more`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           category: cat,
+          cursor: catCursor,
           exclude: excludeIds,
           excludeTitles,
           seed,
           random_offset: randomOffset,
         }),
-        signal: AbortSignal.timeout(9000),
+        signal: AbortSignal.timeout(15000),
       })
         .then((res) => (res.ok ? (res.json() as Promise<ShortsApiResponse>) : null))
         .then((data) => {
-          if (!data || !data.items || data.items.length === 0) return;
-          const topListForFilter = cat === 'escola_sabatina' ? [] : lastSessionTopRef.current;
+          if (!data) return;
+          if (data.nextCursor !== undefined) {
+            categoryCursorsRef.current[cat] = data.nextCursor ?? null;
+          }
+          if (!data.items || data.items.length === 0) return;
           const freshUnseen = filterFreshUnseenItems(
             data.items.filter(isCurrentDayPlayableItem),
             seenIdsRef.current,
-            topListForFilter,
+            EMPTY_ID_LIST,
             seenTitleKeysRef.current
           );
           if (freshUnseen.length === 0) return;
+          hadAdditions = true;
           startTransition(() => {
             setAllShorts((prev) => {
               const existingIds = new Set(prev.map((i) => i.id));
@@ -2473,7 +2474,7 @@ export function App() {
               writeCachedFeedSnapshot(
                 next,
                 seenIdsSetRef.current,
-                new Set(lastSessionTopRef.current),
+                EMPTY_ID_SET,
                 seenTitleKeysSetRef.current
               );
               return next;
@@ -2484,7 +2485,7 @@ export function App() {
         .finally(() => {
           window.setTimeout(() => {
             missingCatTopUpInFlightRef.current.delete(cat);
-          }, 25_000);
+          }, hadAdditions ? 15_000 : 6_000);
         });
     }
   }, [loading, isRefreshing, trimmedSubmittedSearch, unseenStockSummary.emptyCategories]);
@@ -2516,13 +2517,14 @@ export function App() {
             writeCachedFeedSnapshot(
               remaining,
               seenSet,
-              new Set(lastSessionTopRef.current),
+              EMPTY_ID_SET,
               seenTitleKeysSetRef.current
             );
           }
         }
       }
       emptyRetryCountRef.current = 0;
+      networkRetryCountRef.current = 0;
       allBalanceRetryCountRef.current = 0;
       setActiveCategory(cat);
       setActiveIndex(0);
@@ -2809,7 +2811,7 @@ export function App() {
               writeCachedFeedSnapshot(
                 next,
                 seenIdsSetRef.current,
-                new Set(lastSessionTopRef.current),
+                EMPTY_ID_SET,
                 seenTitleKeysSetRef.current
               );
               return next;
@@ -2869,20 +2871,9 @@ export function App() {
   const handleRefreshFeed = useCallback(() => {
     const currentIdx = activeIndexRef.current;
     const currentVisible = visibleShortsRef.current;
-    const displayedAndHead = currentVisible.slice(0, Math.max(currentIdx + 4, 6));
-    if (displayedAndHead.length > 0) {
-      markShortsSeenBatch(displayedAndHead);
-    }
-    const surfacedInView = Array.from(
-      new Set(
-        currentVisible
-          .slice(0, Math.max(currentIdx + 16, 24))
-          .filter((i, idx) => i.category !== 'escola_sabatina' || idx <= currentIdx + 1)
-          .map((i) => i.id)
-      )
-    );
-    if (surfacedInView.length > 0) {
-      persistNextSessionTopIds(surfacedInView, true);
+    const displayedSoFar = currentVisible.slice(0, currentIdx + 1);
+    if (displayedSoFar.length > 0) {
+      markShortsSeenBatch(displayedSoFar);
     }
     try {
       localStorage.removeItem(FEED_CACHE_STORAGE_KEY);
@@ -2890,7 +2881,7 @@ export function App() {
       // Ignore storage errors
     }
     loadShorts(true);
-  }, [markShortsSeenBatch, persistNextSessionTopIds, loadShorts]);
+  }, [markShortsSeenBatch, loadShorts]);
 
   const handleVideoEnded = useCallback(() => {
     const canLoadMore = hasMoreByCategoryRef.current[activeCategory] ?? true;
@@ -2916,7 +2907,7 @@ export function App() {
           writeCachedFeedSnapshot(
             next,
             seenIdsSetRef.current,
-            new Set(lastSessionTopRef.current),
+            EMPTY_ID_SET,
             seenTitleKeysSetRef.current
           );
           return next;
@@ -2938,7 +2929,6 @@ export function App() {
         visibleShortsRef.current.find((i) => i.id === videoId) ??
         allShortsRef.current.find((i) => i.id === videoId);
       markShortSeen(videoId, targetItem?.title, targetItem?.category);
-      persistNextSessionTopIds([videoId], true);
 
       if (consecutiveUnplayableRef.current >= 4) {
         return;
@@ -2957,7 +2947,7 @@ export function App() {
         writeCachedFeedSnapshot(
           nextAll,
           seenIdsSetRef.current,
-          new Set(lastSessionTopRef.current),
+          EMPTY_ID_SET,
           seenTitleKeysSetRef.current
         );
       }
@@ -2984,7 +2974,7 @@ export function App() {
         loadMoreShorts();
       }
     },
-    [activeCategory, loadMoreShorts, markShortSeen, persistNextSessionTopIds]
+    [activeCategory, loadMoreShorts, markShortSeen]
   );
 
   const handleSubmitSearch = useCallback((rawTerm: string) => {
