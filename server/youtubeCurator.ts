@@ -4452,29 +4452,27 @@ export async function getMoreChristianShorts(options: {
     'pregacoes',
     'shorts',
     'escola_sabatina',
-    'testemunhos',
     'louvores',
+    'testemunhos',
+    'feliz7play',
   ];
   const isAllFeed = !validCat;
 
   // Unlimited YouTube pagination via playlistItems.list + YouTube-wide discovery for EVERY category
   if (isYoutubeApiUsable(apiKey)) {
-    const MAIN_ALL_CATS: Array<'pregacoes' | 'shorts' | 'escola_sabatina' | 'testemunhos' | 'louvores'> = [
+    const MAIN_ALL_CATS: ContentCategory[] = [
       'pregacoes',
       'shorts',
       'escola_sabatina',
-      'testemunhos',
       'louvores',
+      'testemunhos',
+      'feliz7play',
     ];
     const eligibleChannels = validCat
       ? ALL_CURATED_CHANNELS.filter(
           (ch) => ch.defaultCategory === validCat || ch.allowInCategories.includes(validCat)
         )
-      : ALL_CURATED_CHANNELS.filter(
-          (ch) =>
-            ch.defaultCategory !== 'feliz7play' ||
-            ch.allowInCategories.some((c) => c !== 'feliz7play')
-        );
+      : [...ALL_CURATED_CHANNELS];
 
     const getPlaylistIdForChannel = (
       ch: (typeof ALL_CURATED_CHANNELS)[number],
@@ -4538,28 +4536,20 @@ export async function getMoreChristianShorts(options: {
         }
       }
     } else {
-      // Interleave playlists across pregacoes, shorts, escola_sabatina, testemunhos, louvores so every batch
-      // of 'all' pagination fetches balanced content from all main categories (excluding feliz7play).
+      // Interleave playlists across all 6 categories so every batch of 'all' pagination stays balanced
       const perCatPools: Record<
-        'pregacoes' | 'shorts' | 'escola_sabatina' | 'testemunhos' | 'louvores',
+        ContentCategory,
         Array<{ playlistId: string; hintCategory: ContentCategory }>
       > = {
         pregacoes: [],
         shorts: [],
         escola_sabatina: [],
-        testemunhos: [],
         louvores: [],
+        testemunhos: [],
+        feliz7play: [],
       };
       for (const ch of eligibleChannels) {
-        const effectiveHint: 'pregacoes' | 'shorts' | 'escola_sabatina' | 'testemunhos' | 'louvores' =
-          ch.defaultCategory === 'feliz7play'
-            ? (ch.allowInCategories.find((c) => c !== 'feliz7play') as
-                | 'pregacoes'
-                | 'shorts'
-                | 'escola_sabatina'
-                | 'testemunhos'
-                | 'louvores') || 'pregacoes'
-            : ch.defaultCategory;
+        const effectiveHint: ContentCategory = ch.defaultCategory;
         perCatPools[effectiveHint].push({
           playlistId: getPlaylistIdForChannel(ch, effectiveHint),
           hintCategory: effectiveHint,
@@ -4585,8 +4575,9 @@ export async function getMoreChristianShorts(options: {
         perCatPools.pregacoes.length,
         perCatPools.shorts.length,
         perCatPools.escola_sabatina.length,
+        perCatPools.louvores.length,
         perCatPools.testemunhos.length,
-        perCatPools.louvores.length
+        perCatPools.feliz7play.length
       );
       for (let i = 0; i < maxPerCat; i++) {
         for (const cat of MAIN_ALL_CATS) {
@@ -4602,8 +4593,17 @@ export async function getMoreChristianShorts(options: {
     const overflowCollected: ChristianShort[] = [];
     const actorCountsInBatch = new Map<string, number>();
     const channelCountsInBatch = new Map<string, number>();
+    const catCountsInBatch: Record<ContentCategory, number> = {
+      pregacoes: 0,
+      shorts: 0,
+      escola_sabatina: 0,
+      louvores: 0,
+      testemunhos: 0,
+      feliz7play: 0,
+    };
     const maxActorPerPage = validCat === 'pregacoes' ? 3 : 6;
     const maxChannelPerPage = validCat === 'pregacoes' ? 4 : 8;
+    const maxPerCategoryInAll = 6;
 
     const pushDiversifiedItem = (item: ChristianShort) => {
       if (validCat && item.category !== validCat) return;
@@ -4613,18 +4613,20 @@ export async function getMoreChristianShorts(options: {
       const chKey = item.channelId || item.channelTitle;
       const actorCount = actorCountsInBatch.get(actorKey) ?? 0;
       const chCount = channelCountsInBatch.get(chKey) ?? 0;
-      if (actorCount < maxActorPerPage && chCount < maxChannelPerPage) {
+      const withinCatCap = !isAllFeed || catCountsInBatch[item.category] < maxPerCategoryInAll;
+      if (withinCatCap && actorCount < maxActorPerPage && chCount < maxChannelPerPage) {
         markSeenInSession(item);
         collected.push(item);
         actorCountsInBatch.set(actorKey, actorCount + 1);
         channelCountsInBatch.set(chKey, chCount + 1);
+        catCountsInBatch[item.category] += 1;
       } else {
         overflowCollected.push(item);
       }
     };
 
     const maxAttempts = validCat === 'pregacoes' ? 3 : 2;
-    const targetMin = validCat === 'pregacoes' ? 20 : validCat === 'testemunhos' ? 14 : 18;
+    const targetMin = isAllFeed ? 24 : validCat === 'pregacoes' ? 20 : validCat === 'testemunhos' ? 14 : 18;
     const minActorsTarget = validCat === 'pregacoes' ? 7 : 4;
 
     for (
@@ -4704,7 +4706,7 @@ export async function getMoreChristianShorts(options: {
     }
 
     const missingAllCategories = isAllFeed
-      ? MAIN_ALL_CATS.filter((cat) => !collected.some((item) => item.category === cat))
+      ? MAIN_ALL_CATS.filter((cat) => catCountsInBatch[cat] < 3)
       : [];
 
     // Run unlimited YouTube-wide discovery for EVERY category (always keeping strict category rules)
@@ -4849,8 +4851,17 @@ export async function getMoreChristianShorts(options: {
   const fallbackOverflow: ChristianShort[] = [];
   const fallbackActorCounts = new Map<string, number>();
   const fallbackChannelCounts = new Map<string, number>();
+  const fallbackCatCounts: Record<ContentCategory, number> = {
+    pregacoes: 0,
+    shorts: 0,
+    escola_sabatina: 0,
+    louvores: 0,
+    testemunhos: 0,
+    feliz7play: 0,
+  };
   const fallbackMaxActor = validCat === 'pregacoes' ? 3 : 6;
   const fallbackMaxChannel = validCat === 'pregacoes' ? 4 : 8;
+  const fallbackMaxPerCategory = 4;
 
   const pushFallbackItem = (item: ChristianShort) => {
     if (validCat && item.category !== validCat) return;
@@ -4860,18 +4871,26 @@ export async function getMoreChristianShorts(options: {
     const chKey = item.channelId || item.channelTitle;
     const actorCount = fallbackActorCounts.get(actorKey) ?? 0;
     const chCount = fallbackChannelCounts.get(chKey) ?? 0;
-    if (actorCount < fallbackMaxActor && chCount < fallbackMaxChannel) {
+    const withinCatQuota = !isAllFeed || fallbackCatCounts[item.category] < fallbackMaxPerCategory;
+    if (withinCatQuota && actorCount < fallbackMaxActor && chCount < fallbackMaxChannel) {
       markSeenInSession(item);
       fresh.push(item);
       fallbackActorCounts.set(actorKey, actorCount + 1);
       fallbackChannelCounts.set(chKey, chCount + 1);
+      fallbackCatCounts[item.category] += 1;
     } else {
       fallbackOverflow.push(item);
     }
   };
 
-  // 1) Serve unseen verified items already sitting in cachedCatalog FIRST for instant, zero-timeout pagination
-  const targetBatchSize = validCat === 'pregacoes' ? 20 : validCat === 'testemunhos' ? 16 : 20;
+  // 1) Serve unseen verified items already sitting in cachedCatalog FIRST with balanced per-category quotas
+  const targetBatchSize = isAllFeed
+    ? 24
+    : validCat === 'pregacoes'
+    ? 20
+    : validCat === 'testemunhos'
+    ? 16
+    : 20;
   const fallbackCats: ContentCategory[] = validCat
     ? [validCat]
     : ['pregacoes', 'shorts', 'escola_sabatina', 'louvores', 'testemunhos', 'feliz7play'];
@@ -4892,13 +4911,16 @@ export async function getMoreChristianShorts(options: {
     if (fresh.length >= targetBatchSize) break;
   }
 
-  // Pull overflow immediately if cachedCatalog had plenty of same-channel unseen items
-  if (fresh.length < 14 && fallbackOverflow.length > 0) {
+  // Pull overflow immediately if cachedCatalog had plenty of same-channel unseen items (still honoring per-category cap in 'all')
+  if (fresh.length < (isAllFeed ? 18 : 14) && fallbackOverflow.length > 0) {
     const remainingOverflow: ChristianShort[] = [];
     for (const item of fallbackOverflow) {
-      if (fresh.length < targetBatchSize && !isSeenInSession(item)) {
+      const canFillCat =
+        !isAllFeed || fallbackCatCounts[item.category] < fallbackMaxPerCategory + 1;
+      if (fresh.length < targetBatchSize && canFillCat && !isSeenInSession(item)) {
         markSeenInSession(item);
         fresh.push(item);
+        fallbackCatCounts[item.category] += 1;
       } else {
         remainingOverflow.push(item);
       }
@@ -4907,19 +4929,31 @@ export async function getMoreChristianShorts(options: {
     fallbackOverflow.push(...remainingOverflow);
   }
 
-  // 2) Only hit RSS & live YouTube discovery when cachedCatalog didn't satisfy the batch
+  // 2) Hit RSS & live YouTube discovery whenever batch is low OR any category is underrepresented in 'all'
   const newlyDiscoveredToCache: ChristianShort[] = [];
-  if (fresh.length < 12) {
-    if (rssPage <= 2) {
+  const missingFallbackCats = isAllFeed
+    ? fallbackCats.filter((cat) => fallbackCatCounts[cat] < 3)
+    : [];
+  if (fresh.length < 12 || missingFallbackCats.length > 0) {
+    if (rssPage <= 2 || (missingFallbackCats.includes('escola_sabatina') && rssPage <= 4)) {
       const rssItems = await fetchFromCuratedRss(rssPage, 2600, { maxWatchChecks: 6 });
       for (const item of rssItems) {
         newlyDiscoveredToCache.push(item);
         pushFallbackItem(item);
       }
     }
-    if (fresh.length < 12 || (validCat === 'pregacoes' && fallbackActorCounts.size < 4)) {
+    const stillMissingFallbackCats = isAllFeed
+      ? fallbackCats.filter((cat) => fallbackCatCounts[cat] < 3)
+      : [];
+    if (
+      fresh.length < 12 ||
+      stillMissingFallbackCats.length > 0 ||
+      (validCat === 'pregacoes' && fallbackActorCounts.size < 4)
+    ) {
       const discoveryCats: ContentCategory[] = validCat
         ? [validCat, validCat, validCat]
+        : stillMissingFallbackCats.length > 0
+        ? stillMissingFallbackCats
         : [...ALL_DISCOVERY_ROTATION];
       const settledDiscovery = await Promise.allSettled(
         discoveryCats.map((cat) => fetchCategoryDiscoveryPage('', cat, state))
