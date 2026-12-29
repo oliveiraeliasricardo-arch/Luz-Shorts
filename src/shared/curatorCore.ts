@@ -549,7 +549,7 @@ const BLOCKED_DOCTRINAL_CONFLICT_TERMS = [
 ];
 
 const NON_ADVENTIST_PREACHER_OR_DENOM_RE =
-  /\b(silas malafaia|edir macedo|r\.?\s*r\.?\s*soares|valdemiro santiago|marco feliciano|deive leonardo|tiago brunet|andr[eé] valad[aã]o|cl[aá]udio duarte|felippe valad[aã]o|josu[eé] brand[aã]o|hernandes dias lopes|augustus nicodemus|paulo junior|luciano subir[aá]|yago martins|elizeu rodrigues|camila barros|rodrigo mocellin|renato cardoso|bruno leonardo|padres?\s+[a-záéíóúâêôãõç]+|frei\s+[a-záéíóúâêôãõç]+|can[cç][aã]o nova|tv aparecida|igreja cat[oó]lica|igreja universal|mundial do poder de deus|igreja da gra[cç]a|assembleia de deus|cpad|\bebd\b|escola b[ií]blica dominical|editora betel|lagoinha|congrega[cç][aã]o crist[aã]|testemunhas de jeov[aá]|m[oó]rmon|esp[ií]rita)\b/i;
+  /\b(silas malafaia|edir macedo|r\.?\s*r\.?\s*soares|valdemiro santiago|marco feliciano|deive leonardo|tiago brunet|andr[eé] valad[aã]o|cl[aá]udio duarte|felippe valad[aã]o|josu[eé] brand[aã]o|hernandes dias lopes|augustus nicodemus|paulo junior|luciano subir[aá]|yago martins|elizeu rodrigues|camila barros|rodrigo mocellin|renato cardoso|bruno leonardo|padres?\s+[a-záéíóúâêôãõç]+|frei\s+[a-záéíóúâêôãõç]+|can[cç][aã]o nova|tv aparecida|igreja cat[oó]lica|igreja universal|mundial do poder de deus|igreja da gra[cç]a|assembleia de deus|cpad|\bebd\b|escola b[ií]blica dominical|editora betel|lagoinha|congrega[cç][aã]o crist[aã]|testemunhas de jeov[aá]|m[oó]rmon|esp[ií]rita|adventista da promessa|iap\s+promessistas?|promessistas?|iap\s+[a-záéíóúâêôãõç]{3,})\b/i;
 
 const ADVENTIST_IDENTITY_PATTERNS = [
   /\badventista/i,
@@ -945,7 +945,6 @@ const NON_SERMON_PATTERNS = [
 
 const STRICT_SERMON_TITLE_PATTERNS = [
   /\b(prega[cç][aã]o|pregando|serm[aã]o|serm[oõ]es)\b/i,
-  /\bculto\b/i,
   /\bmensagem\b/i,
   /\b(pr\.\s*[a-záéíóúâêôãõç]{2,}|pr\s+[a-záéíóúâêôãõç]{2,}|pastor\s+[a-záéíóúâêôãõç]{2,})\b/i,
   /\b(alejandro bull[oó]n|bull[oó]n|ivan saraiva|arilton oliveira|lu[ií]s gon[cç]alves|kleber gon[cç]alves|erton k[oö]hler|odailson fonseca|robson aleixo|mark finley|doug batchelor|gilson brito|tito rocha|michelson borges|ronaldo de oliveira|rafael santos|gustavo marques|stanley arco|felippe amorim)\b/i,
@@ -1722,6 +1721,29 @@ export function isIncompletePregacaoEntry(
   return false;
 }
 
+const FULL_CHURCH_SERVICE_TITLE_RE =
+  /\b(culto\s+(de\s+s[aá]bado|do\s+s[aá]bado|do\s+santo\s+s[aá]bado|de\s+ora[cç][aã]o|de\s+quarta(?:-feira)?|de\s+quinta(?:-feira)?|de\s+sexta(?:-feira)?|de\s+ter[cç]a(?:-feira)?|de\s+segunda(?:-feira)?|de\s+domingo|de\s+adora[cç][aã]o|de\s+adoraci[oó]n|ao\s+vivo|completo|divino|do\s+poder|ja|jovem|no\s+lar|de\s+gratid[aã]o|especial|de\s+p[oô]r\s+do\s+sol|adventista|vespertino|da\s+fam[ií]lia|de\s+vig[ií]lia|de\s+santa\s+ceia|de\s+a[cç][aã]o\s+de\s+gra[cç]as|batismal)|culto\s+s[aá]bado\s+\d|culto\s+\d{1,2}[\/.-]\d{1,2}|culto\s+adventistas\s|culto\s*[-–|•]\s*(s[aá]bado|quarta|quinta|sexta|domingo|ao\s+vivo|\d{1,2}[\/.-]\d{1,2})|en\s+vivo\s*\|\s*culto|culto\s+de\s+adoraci[oó]n|transmiss[aã]o\s+ao\s+vivo.*igreja)\b/i;
+
+const CHURCH_DATE_SERVICE_RE =
+  /(?:^|[-–|•\s])(quarta-feira|quinta-feira|sexta-feira|s[aá]bado|domingo)\s*[-–|•]\s*\d{1,2}[\/.-]\d{1,2}[\/.-]\d{2,4}\b/i;
+
+export function isFullChurchServiceEntry(title: string, channelTitle = ''): boolean {
+  if (FULL_CHURCH_SERVICE_TITLE_RE.test(title)) {
+    return true;
+  }
+  const hasExplicitSermonWord = /\b(serm[aã]o|prega[cç][aã]o|estudo\s+b[ií]blico|na\s+mira\s+da\s+verdade)\b/i.test(
+    title
+  );
+  if (
+    !hasExplicitSermonWord &&
+    CHURCH_DATE_SERVICE_RE.test(title) &&
+    /\b(igreja|iasd|adventistas?|central|jardim)\b/i.test(`${channelTitle} ${title}`)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function classifyShort(
   channelId: string,
   channelTitle: string,
@@ -1984,7 +2006,9 @@ export function classifyShort(
     }
     if (
       detectedCategory === 'pregacoes' &&
-      (isIncompletePregacaoEntry(title, description) || isShortFormat)
+      (isIncompletePregacaoEntry(title, description) ||
+        isFullChurchServiceEntry(title, channelTitle) ||
+        isShortFormat)
     ) {
       return null;
     }

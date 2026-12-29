@@ -53,6 +53,7 @@ import {
   getSaoPauloDateInfo,
   isEligibleSabbathSchoolShort,
   isIncompletePregacaoEntry,
+  isFullChurchServiceEntry,
   isNovoHinarioAdventistaItem,
   isUpcomingOrPremiereEntry,
   normalizeContentCategory,
@@ -370,7 +371,10 @@ function isCurrentDayPlayableItem(item: ChristianShort): boolean {
     return false;
   }
   if (item.category === 'pregacoes') {
-    if (isIncompletePregacaoEntry(item.title, item.description)) {
+    if (
+      isIncompletePregacaoEntry(item.title, item.description) ||
+      isFullChurchServiceEntry(item.title, item.channelTitle)
+    ) {
       return false;
     }
     if (item.durationSeconds != null) {
@@ -381,7 +385,7 @@ function isCurrentDayPlayableItem(item: ChristianShort): boolean {
           `${item.channelTitle} ${item.title}`
         );
       const minSec = isCompleteStudy ? 420 : 900;
-      if (item.durationSeconds < minSec) {
+      if (item.durationSeconds < minSec || item.durationSeconds > 5400) {
         return false;
       }
     }

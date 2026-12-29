@@ -23,6 +23,7 @@ import {
   isCurrentSabbathSchoolLessonForToday,
   isEligibleSabbathSchoolShort,
   isIncompletePregacaoEntry,
+  isFullChurchServiceEntry,
   isNovoHinarioAdventistaItem,
   isSearchSuggestionSafe,
   isUpcomingOrPremiereEntry,
@@ -41,17 +42,17 @@ const MAX_CURSORS = 60;
 
 const DISCOVERY_QUERIES_BY_CATEGORY: Record<ContentCategory, string[]> = {
   pregacoes: [
-    'pregação adventista 2026 culto',
+    'pregação adventista completa novo tempo',
     'estudo bíblico adventista 2026',
     'sermão adventista novo tempo 2026',
     'na mira da verdade 2026',
-    'culto adventista recente sábado',
+    'pr william timm pregação adventista',
     'rodrigo silva arqueologia bíblica',
-    'pregação adventista culto',
+    'sermão completo pastor adventista',
     'sermão adventista completo',
     'arilton oliveira estudo bíblico',
     'novo tempo apocalipse profecia',
-    'culto divino adventista pregação',
+    'está escrito programa completo novo tempo',
     'semana de oração adventista pregação',
     'terceiro anjo profecias bíblicas',
     'pr alejandro bullon pregação',
@@ -67,19 +68,19 @@ const DISCOVERY_QUERIES_BY_CATEGORY: Record<ContentCategory, string[]> = {
     'daniel apocalipse adventista profecia',
     'sábado na bíblia adventista',
     'leandro quadros resposta bíblica',
-    'unasp igreja culto pregação adventista',
-    'mensagem adventista sábado culto',
+    'pr neumoel stina sermão',
+    'pr manolo damasio sermão adventista',
     'pr rafael santos pregação adventista',
     'pr michelson borges pregação adventista',
-    'novo tempo pregação sábado adventista',
+    'pr josé venefrides pregação adventista',
     'pr erton köhler sermão adventista',
     'pr gustavo marques pregação adventista',
     'meditação pôr do sol adventista mensagem',
     'santuário na bíblia adventista',
     'evidências bíblicas rodrigo silva',
     'evangelismo adventista colheita pregação',
-    'igreja adventista culto jovem pregação',
-    'pastor adventista mensagem bíblica culto',
+    'pr fabiano leal pregação adventista',
+    'pr éverton alves pregação adventista',
     'pr henrique gonçalves pregação adventista',
     'pr lucas alves pregação adventista',
     'pr marcelo cardoso pregação adventista',
@@ -419,7 +420,8 @@ function isCurrentDayEligibleItem(item: ChristianShort): boolean {
   }
   if (
     item.category === 'pregacoes' &&
-    isIncompletePregacaoEntry(item.title, item.description)
+    (isIncompletePregacaoEntry(item.title, item.description) ||
+      isFullChurchServiceEntry(item.title, item.channelTitle))
   ) {
     return false;
   }
@@ -1332,7 +1334,7 @@ function isWithinCategoryDuration(
 ): boolean {
   if (durationSeconds == null) return true;
   if (category === 'pregacoes') {
-    if (isIncompletePregacaoEntry(title)) return false;
+    if (isIncompletePregacaoEntry(title) || isFullChurchServiceEntry(title)) return false;
     const isCompleteBibleStudyProgram =
       channelId === 'UCIa6p9HWw1hEEfHzfJOcSbA' || // Na Mira da Verdade
       channelId === 'UCn4M9vLHegNuqM8tnL872cA' || // Rodrigo Silva Arqueologia
@@ -1344,7 +1346,8 @@ function isWithinCategoryDuration(
       : isCompleteBibleStudyProgram
       ? 420
       : 900;
-    return durationSeconds >= minPregacaoSec && durationSeconds <= 10800;
+    const maxPregacaoSec = searchMode ? 10800 : 5400;
+    return durationSeconds >= minPregacaoSec && durationSeconds <= maxPregacaoSec;
   }
   if (category === 'shorts') {
     return durationSeconds >= 8 && durationSeconds <= 185;
