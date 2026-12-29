@@ -593,6 +593,8 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     mutedKicked: boolean;
     seekNudged: boolean;
     reloaded: boolean;
+    mismatchReloaded: boolean;
+    autoSkipped: boolean;
   } | null>(null);
   const wheelLockUntilRef = useRef<number>(0);
   const horizontalWheelLockUntilRef = useRef<number>(0);
@@ -643,6 +645,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
   const [isActivelyDisplaced, setIsActivelyDisplaced] = useState(false);
   const [isSliding, setIsSliding] = useState(false);
   const [hasError, setHasError] = useState(false);
+  const [isSlowLoading, setIsSlowLoading] = useState(false);
   const [showBufferingSpinner, setShowBufferingSpinner] = useState(false);
   const [feedbackState, setFeedbackState] = useState<'play' | 'pause' | null>(null);
 
@@ -875,6 +878,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       stallTrackerRef.current = null;
       setIsVideoVisible(false);
       setIsPlaying(false);
+      setIsSlowLoading(false);
       setShowBufferingSpinner(true);
       resetPlaybackClock(0);
       if (autoplayCheckTimerRef.current) {
@@ -1011,6 +1015,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       stallTrackerRef.current = null;
       applySlotLayerStyles();
       setHasError(false);
+      setIsSlowLoading(false);
       setIsVideoVisible(false);
       setShowBufferingSpinner(true);
       resetPlaybackClock(fallbackDurationRef.current);
@@ -1060,7 +1065,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
             onVideoPlaybackStartedRef.current?.(videoId);
           } else if (isInitialBuffering) {
             hasEnteredPlayableStateRef.current = true;
-          } else if (isInitialCued) {
+          } else if (isInitialCued || initialState === -1) {
             player.playVideo();
           }
         } else {
@@ -1085,7 +1090,11 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
               if (!isNative && !audioUnlockedRef.current) {
                 player.mute();
               }
-              player.playVideo();
+              if (state === -1) {
+                player.loadVideoById({ videoId, startSeconds: 0 });
+              } else {
+                player.playVideo();
+              }
             } else if (shouldStartUnmuted) {
               onAudioUnlockedRef.current();
             }
@@ -1188,6 +1197,19 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         const wasPrebuffered = slotPrebufferedRef.current[standbySlot];
         slotPrimedRef.current[standbySlot] = false;
         slotPrebufferedRef.current[standbySlot] = false;
+
+        // If standby slot silently dropped back to UNSTARTED (-1), do a clean loadVideoById on it
+        let initialStandbyState = -1;
+        try {
+          initialStandbyState = standbyPlayer.getPlayerState();
+        } catch {
+          initialStandbyState = -1;
+        }
+        if (initialStandbyState === -1) {
+          startPlaybackOnSlot(standbySlot, standbyPlayer, videoId, false, YTStates);
+          return;
+        }
+
         activeSlotRef.current = standbySlot;
         currentVideoIdRef.current = videoId;
         loadStartedAtRef.current = Date.now();
@@ -1195,6 +1217,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         stallTrackerRef.current = null;
         applySlotLayerStyles();
         setHasError(false);
+        setIsSlowLoading(false);
         resetPlaybackClock(fallbackDurationRef.current);
 
         if (autoplayCheckTimerRef.current) {
@@ -1233,7 +1256,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
           if (Number.isFinite(liveDur) && liveDur > 0) {
             clockHandleRef.current?.setDurationHint(liveDur);
           }
-          const st = standbyPlayer.getPlayerState();
+          const st = initialStandbyState;
           const cur = standbyPlayer.getCurrentTime?.();
           if (typeof cur === 'number' && cur > (wasPrebuffered ? 0.45 : 0.65)) {
             clockHandleRef.current?.syncTime(0, true);
@@ -1252,6 +1275,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
             hasPlayedCurrentVideoRef.current = true;
             setIsPlaying(true);
             setIsVideoVisible(true);
+            setIsSlowLoading(false);
             setShowBufferingSpinner(false);
             onVideoPlaybackStartedRef.current?.(videoId);
           }
@@ -1260,13 +1284,19 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
             if (activeVideoIdRef.current !== videoId || userPausedRef.current) return;
             try {
               const checkSt = standbyPlayer.getPlayerState();
-              if (checkSt !== 1 && checkSt !== 3) {
+              if (checkSt === -1) {
+                if (!isNative && !audioUnlockedRef.current) {
+                  standbyPlayer.mute();
+                }
+                standbyPlayer.loadVideoById({ videoId, startSeconds: 0 });
+              } else if (checkSt !== 1 && checkSt !== 3) {
                 standbyPlayer.playVideo();
               } else if (checkSt === 1) {
                 hasEnteredPlayableStateRef.current = true;
                 hasPlayedCurrentVideoRef.current = true;
                 setIsPlaying(true);
                 setIsVideoVisible(true);
+                setIsSlowLoading(false);
                 setShowBufferingSpinner(false);
                 onVideoPlaybackStartedRef.current?.(videoId);
               }
@@ -1295,6 +1325,8 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
 
       if (activePlayer) {
         startPlaybackOnSlot(activeSlot, activePlayer, videoId, false, YTStates);
+      } else if (standbyPlayer) {
+        startPlaybackOnSlot(standbySlot, standbyPlayer, videoId, false, YTStates);
       }
     },
     [applySlotLayerStyles, resetPlaybackClock, startPlaybackOnSlot]
@@ -1324,12 +1356,49 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
     hasPlayedCurrentVideoRef.current = alreadyPlayingThisVideo;
     setIsVideoVisible(alreadyPlayingThisVideo);
     setIsPlaying(alreadyPlayingThisVideo);
+    setIsSlowLoading(false);
     clockHandleRef.current?.reset(fallbackDuration);
     setShowBufferingSpinner(Boolean(activeVideoId) && !alreadyPlayingThisVideo && !hasPendingPrimedGrace);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeVideoId]);
 
-  // Safety & stall-recovery watchdog: reveals playing video immediately AND recovers stalled CUED/BUFFERING states
+  const retryCurrentVideo = useCallback(() => {
+    const vid = activeVideoIdRef.current;
+    if (!vid) return;
+    setHasError(false);
+    setIsSlowLoading(false);
+    stallTrackerRef.current = null;
+    const activeSlot = activeSlotRef.current;
+    const activePlayer = slotReadyRef.current[activeSlot] ? playersRef.current[activeSlot] : null;
+    if (activePlayer) {
+      startPlaybackOnSlot(activeSlot, activePlayer, vid, false, ytApiRef.current?.PlayerState);
+      return;
+    }
+    const standbySlot: 0 | 1 = activeSlot === 0 ? 1 : 0;
+    const standbyPlayer = slotReadyRef.current[standbySlot] ? playersRef.current[standbySlot] : null;
+    if (standbyPlayer) {
+      startPlaybackOnSlot(standbySlot, standbyPlayer, vid, false, ytApiRef.current?.PlayerState);
+      return;
+    }
+    setIsVideoVisible(false);
+    setShowBufferingSpinner(true);
+    loadYouTubeIframeApi()
+      .then((YT) => {
+        if (!playerStageWrapperRef.current || activeVideoIdRef.current !== vid) return;
+        ytApiRef.current = YT;
+        slotCreatingRef.current[0] = false;
+        ensureSlotCreated(0, YT, vid, () => !playerStageWrapperRef.current);
+      })
+      .catch(() => {
+        if (activeVideoIdRef.current === vid) {
+          setShowBufferingSpinner(false);
+          setHasError(true);
+        }
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [startPlaybackOnSlot]);
+
+  // Safety & stall-recovery watchdog: reveals playing video immediately AND recovers/skips stuck UNSTARTED/CUED/BUFFERING states
   useEffect(() => {
     if (!playerReady || !activeVideoId || hasError || (isVideoVisible && !showBufferingSpinner && isPlaying)) {
       return;
@@ -1344,10 +1413,51 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
         const loadedId = player.getVideoData?.()?.video_id;
         const now = Date.now();
         const elapsed = now - loadStartedAtRef.current;
-        const matchesActive = loadedId
-          ? loadedId === activeVideoId || elapsed >= 350
-          : elapsed >= 120;
-        if (!matchesActive) return;
+        const online = typeof navigator === 'undefined' || navigator.onLine !== false;
+
+        // Strict mismatch lock: never reveal or resume the wrong video; force-reload activeVideoId if stuck
+        if (loadedId && loadedId !== activeVideoId) {
+          if (state === 1) {
+            player.mute();
+            player.pauseVideo();
+          }
+          if (!stallTrackerRef.current || stallTrackerRef.current.videoId !== activeVideoId) {
+            stallTrackerRef.current = {
+              videoId: activeVideoId,
+              sinceMs: now,
+              lastPos: 0,
+              playKicked: false,
+              mutedKicked: false,
+              seekNudged: false,
+              reloaded: false,
+              mismatchReloaded: false,
+              autoSkipped: false,
+            };
+          }
+          const mTracker = stallTrackerRef.current;
+          if (!userPausedRef.current && elapsed >= 900 && !mTracker.mismatchReloaded) {
+            mTracker.mismatchReloaded = true;
+            player.mute();
+            player.loadVideoById({ videoId: activeVideoId, startSeconds: 0 });
+          }
+          if (online && !hasPlayedCurrentVideoRef.current && !userPausedRef.current) {
+            if (elapsed >= 6000) {
+              setIsSlowLoading(true);
+            }
+            if (elapsed >= 11500 && itemsLengthRef.current > 1 && !mTracker.autoSkipped) {
+              mTracker.autoSkipped = true;
+              setIsSlowLoading(false);
+              if (onUnplayableVideoRef.current) {
+                onUnplayableVideoRef.current(activeVideoId);
+              } else {
+                onEndedRef.current();
+              }
+            }
+          }
+          return;
+        }
+
+        if (!loadedId && elapsed < 120) return;
 
         if (state === 1) {
           stallTrackerRef.current = null;
@@ -1359,6 +1469,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
           hasPlayedCurrentVideoRef.current = true;
           setIsPlaying(true);
           setIsVideoVisible(true);
+          setIsSlowLoading(false);
           setShowBufferingSpinner(false);
           onVideoPlaybackStartedRef.current?.(activeVideoId);
           return;
@@ -1385,6 +1496,8 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
             mutedKicked: false,
             seekNudged: false,
             reloaded: false,
+            mismatchReloaded: false,
+            autoSkipped: false,
           };
           return;
         }
@@ -1396,13 +1509,16 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
           if (stalledMs >= 450 && !tracker.playKicked) {
             tracker.playKicked = true;
             player.playVideo();
-          } else if (stalledMs >= 1250 && !tracker.mutedKicked) {
+          } else if (stalledMs >= 1200 && !tracker.mutedKicked) {
             tracker.mutedKicked = true;
             player.mute();
             player.playVideo();
+          } else if (stalledMs >= 2400 && !tracker.reloaded) {
+            tracker.reloaded = true;
+            player.loadVideoById({ videoId: activeVideoId, startSeconds: Math.max(0, curPos) });
           }
         } else if (state === 3) {
-          if (stalledMs >= 1200) {
+          if (stalledMs >= 800) {
             const standbySlot: 0 | 1 = activeSlotRef.current === 0 ? 1 : 0;
             const standbyPlayer = slotReadyRef.current[standbySlot] ? playersRef.current[standbySlot] : null;
             if (standbyPlayer) {
@@ -1413,13 +1529,28 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
               }
             }
           }
-          if (stalledMs >= 3600 && !tracker.seekNudged) {
+          if (stalledMs >= 3200 && !tracker.seekNudged) {
             tracker.seekNudged = true;
             player.seekTo(Math.max(0, curPos), true);
             player.playVideo();
-          } else if (stalledMs >= 7200 && !tracker.reloaded && !hasPlayedCurrentVideoRef.current) {
+          } else if (stalledMs >= 6000 && !tracker.reloaded) {
             tracker.reloaded = true;
             player.loadVideoById({ videoId: activeVideoId, startSeconds: Math.max(0, curPos) });
+          }
+        }
+
+        if (online && !hasPlayedCurrentVideoRef.current) {
+          if (elapsed >= 6000) {
+            setIsSlowLoading(true);
+          }
+          if (elapsed >= 11500 && itemsLengthRef.current > 1 && !tracker.autoSkipped) {
+            tracker.autoSkipped = true;
+            setIsSlowLoading(false);
+            if (onUnplayableVideoRef.current) {
+              onUnplayableVideoRef.current(activeVideoId);
+            } else {
+              onEndedRef.current();
+            }
           }
         }
       } catch {
@@ -1693,6 +1824,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
               }
               setIsPlaying(true);
               setIsVideoVisible(true);
+              setIsSlowLoading(false);
               setShowBufferingSpinner(false);
               const playingId = activeVideoIdRef.current || currentVideoIdRef.current;
               if (playingId) {
@@ -1718,6 +1850,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
               }
               setIsPlaying(false);
               if (event.data === YT.PlayerState.PAUSED) {
+                setIsSlowLoading(false);
                 setShowBufferingSpinner(false);
               } else if (
                 event.data === YT.PlayerState.CUED &&
@@ -1785,6 +1918,7 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
               midBufferTimerRef.current = null;
             }
             setIsVideoVisible(false);
+            setIsSlowLoading(false);
             setShowBufferingSpinner(false);
             setHasError(true);
             if (premiereGuardTimerRef.current) {
@@ -3013,13 +3147,21 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
       }
     };
 
+    const handleOnlineRetry = () => {
+      if (!hasPlayedCurrentVideoRef.current && !userPausedRef.current && activeVideoIdRef.current) {
+        retryCurrentVideo();
+      }
+    };
+
     window.addEventListener('gracaplay-pip-resume', handlePipResume);
     window.addEventListener('gracaplay-app-stopped', handleAppStopped);
+    window.addEventListener('online', handleOnlineRetry);
     return () => {
       window.removeEventListener('gracaplay-pip-resume', handlePipResume);
       window.removeEventListener('gracaplay-app-stopped', handleAppStopped);
+      window.removeEventListener('online', handleOnlineRetry);
     };
-  }, [getActivePlayer]);
+  }, [getActivePlayer, retryCurrentVideo]);
 
   const isCompactNativePip = Boolean(isNativePipActive);
   const showPullIndicator = !isCompactNativePip && (isRefreshing || showPullDragIndicator);
@@ -3257,11 +3399,42 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
                         !isActivelyDisplaced &&
                         !isDocPipActive &&
                         !feedbackState && (
-                          <div
-                            aria-hidden="true"
-                            className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-transparent"
-                          >
+                          <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-transparent">
                             <CrossSpinner className="w-11 h-11 text-white" />
+                            {isSlowLoading && (
+                              <div className="pointer-events-auto flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  data-no-swipe="true"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    retryCurrentVideo();
+                                  }}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/80 hover:bg-zinc-900 border border-white/25 text-xs font-semibold text-white transition-colors cursor-pointer"
+                                >
+                                  <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>Tentar</span>
+                                </button>
+                                {items.length > 1 && (
+                                  <button
+                                    type="button"
+                                    data-no-swipe="true"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setIsSlowLoading(false);
+                                      if (onUnplayableVideoRef.current && activeVideoId) {
+                                        onUnplayableVideoRef.current(activeVideoId);
+                                      } else {
+                                        onEndedRef.current();
+                                      }
+                                    }}
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white hover:bg-zinc-200 text-xs font-semibold text-black transition-colors cursor-pointer"
+                                  >
+                                    <span>Pular</span>
+                                  </button>
+                                )}
+                              </div>
+                            )}
                           </div>
                         )}
 
@@ -3293,22 +3466,36 @@ export const ShortsFeedStage: React.FC<ShortsFeedStageProps> = React.memo(({
                           <p className="text-sm font-medium text-zinc-200">
                             Este vídeo restringiu a reprodução incorporada neste navegador.
                           </p>
-                          <a
-                            href={
-                              short.category === 'louvores' ||
-                              short.category === 'pregacoes' ||
-                              short.category === 'escola_sabatina' ||
-                              short.category === 'feliz7play'
-                                ? short.youtubeUrl
-                                : short.shortsUrl
-                            }
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white hover:bg-zinc-200 text-xs font-semibold text-black transition-colors"
-                          >
-                            <ExternalLink className="w-4 h-4" aria-hidden="true" />
-                            <span>Assistir no YouTube</span>
-                          </a>
+                          <div className="flex flex-wrap items-center justify-center gap-2">
+                            <button
+                              type="button"
+                              data-no-swipe="true"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                retryCurrentVideo();
+                              }}
+                              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-white/20 text-xs font-semibold text-white transition-colors cursor-pointer"
+                            >
+                              <RefreshCw className="w-4 h-4" aria-hidden="true" />
+                              <span>Tentar novamente</span>
+                            </button>
+                            <a
+                              href={
+                                short.category === 'louvores' ||
+                                short.category === 'pregacoes' ||
+                                short.category === 'escola_sabatina' ||
+                                short.category === 'feliz7play'
+                                  ? short.youtubeUrl
+                                  : short.shortsUrl
+                              }
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white hover:bg-zinc-200 text-xs font-semibold text-black transition-colors"
+                            >
+                              <ExternalLink className="w-4 h-4" aria-hidden="true" />
+                              <span>Assistir no YouTube</span>
+                            </a>
+                          </div>
                         </div>
                       )}
                     </article>

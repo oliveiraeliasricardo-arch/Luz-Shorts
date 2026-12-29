@@ -3534,6 +3534,7 @@ export function App() {
   const handleVideoPlaybackStarted = useCallback(
     (videoId: string) => {
       playbackSettledVideoIdRef.current = videoId;
+      consecutiveUnplayableRef.current = 0;
       const played =
         stageItemsRef.current.find((i) => i.id === videoId) ??
         allShortsRef.current.find((i) => i.id === videoId) ??
