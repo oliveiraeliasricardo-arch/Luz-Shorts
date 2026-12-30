@@ -66,8 +66,9 @@ const SAVED_SHORTS_STORAGE_KEY = 'gracaplay_saved_shorts_v1';
 const SEEN_STORAGE_KEY = 'gracaplay_seen_ids_v1';
 const SEEN_TITLES_STORAGE_KEY = 'gracaplay_seen_titles_v1';
 const LAST_SESSION_TOP_KEY = 'gracaplay_last_top_v1';
-const FEED_CACHE_STORAGE_KEY = 'gracaplay_feed_cache_v2';
+const FEED_CACHE_STORAGE_KEY = 'gracaplay_feed_cache_v3';
 const LEGACY_FEED_CACHE_STORAGE_KEY = 'gracaplay_feed_cache_v1';
+const LEGACY_FEED_CACHE_V2_KEY = 'gracaplay_feed_cache_v2';
 const LEGACY_SAVED_STORAGE_KEY = 'luz_shorts_saved_ids_v1';
 const LEGACY_SEEN_STORAGE_KEY = 'luz_shorts_seen_ids_v1';
 const MAX_SEEN_IDS = 20000;
@@ -416,6 +417,7 @@ function readCachedFeedSnapshot(options?: { allowExpiredOffline?: boolean }): Ch
   try {
     try {
       localStorage.removeItem(LEGACY_FEED_CACHE_STORAGE_KEY);
+      localStorage.removeItem(LEGACY_FEED_CACHE_V2_KEY);
     } catch {
       // Ignore cleanup errors
     }
@@ -2113,57 +2115,63 @@ export function App() {
       if (!nativeApp || API_BASE_URL.length > 0) {
         const cursorToUse = isLiveSearch ? searchCursor : categoryCursor;
 
-        const res = await fetch(`${API_BASE_URL}/api/shorts/more`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            category: activeCategory,
-            cursor: cursorToUse || undefined,
-            q: isLiveSearch ? trimmedQuery : undefined,
-            exclude: categoryExcludeIds,
-            excludeTitles,
-            seed,
-            random_offset: randomOffset,
-          }),
-          signal: AbortSignal.timeout(18000),
-        });
-        const contentType = res.headers.get('content-type') || '';
-        if (res.ok && contentType.includes('application/json')) {
-          data = (await res.json()) as ShortsApiResponse;
-        }
-
-        if (
-          !isLiveSearch &&
-          activeCategory !== 'all' &&
-          visibleShortsRef.current.length === 0 &&
-          (!data || data.items.length === 0)
-        ) {
-          const fallbackRes = await fetch(`${API_BASE_URL}/api/shorts`, {
+        try {
+          const res = await fetch(`${API_BASE_URL}/api/shorts/more`, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
             },
             body: JSON.stringify({
               category: activeCategory,
-              refresh: true,
+              cursor: cursorToUse || undefined,
+              q: isLiveSearch ? trimmedQuery : undefined,
               exclude: categoryExcludeIds,
               excludeTitles,
               seed,
               random_offset: randomOffset,
             }),
-            signal: AbortSignal.timeout(15000),
+            signal: AbortSignal.timeout(18000),
           });
-          const fbType = fallbackRes.headers.get('content-type') || '';
-          if (fallbackRes.ok && fbType.includes('application/json')) {
-            const fbData = (await fallbackRes.json()) as ShortsApiResponse;
-            if (fbData.items.length > 0) {
-              data = fbData;
+          const contentType = res.headers.get('content-type') || '';
+          if (res.ok && contentType.includes('application/json')) {
+            data = (await res.json()) as ShortsApiResponse;
+          }
+
+          if (
+            !isLiveSearch &&
+            activeCategory !== 'all' &&
+            visibleShortsRef.current.length === 0 &&
+            (!data || data.items.length === 0)
+          ) {
+            const fallbackRes = await fetch(`${API_BASE_URL}/api/shorts`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                category: activeCategory,
+                refresh: true,
+                exclude: categoryExcludeIds,
+                excludeTitles,
+                seed,
+                random_offset: randomOffset,
+              }),
+              signal: AbortSignal.timeout(15000),
+            });
+            const fbType = fallbackRes.headers.get('content-type') || '';
+            if (fallbackRes.ok && fbType.includes('application/json')) {
+              const fbData = (await fallbackRes.json()) as ShortsApiResponse;
+              if (fbData.items.length > 0) {
+                data = fbData;
+              }
             }
           }
+        } catch (fetchErr) {
+          if (!nativeApp) throw fetchErr;
         }
-      } else if (!isLiveSearch) {
+      }
+
+      if (!data && nativeApp && !isLiveSearch) {
         const pageNum = Number(categoryCursor || '1');
         if (Number.isFinite(pageNum) && pageNum > 0) {
           data = await fetchShortsOnNativeDevice(
@@ -2504,7 +2512,6 @@ export function App() {
     if (targets.length === 0) return;
 
     const nativeApp = isNativeCapacitorApp();
-    if (nativeApp && API_BASE_URL.length === 0) return;
 
     for (const cat of targets.slice(0, 3)) {
       missingCatTopUpInFlightRef.current.add(cat);
@@ -2519,20 +2526,47 @@ export function App() {
       const excludeTitles = seenTitleKeysRef.current.slice(0, 10000);
       let hadAdditions = false;
 
-      void fetch(`${API_BASE_URL}/api/shorts/more`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          category: cat,
-          cursor: catCursor,
-          exclude: excludeIds,
-          excludeTitles,
-          seed,
-          random_offset: randomOffset,
-        }),
-        signal: AbortSignal.timeout(15000),
-      })
-        .then((res) => (res.ok ? (res.json() as Promise<ShortsApiResponse>) : null))
+      const fetchTopUp = async (): Promise<ShortsApiResponse | null> => {
+        if (!nativeApp || API_BASE_URL.length > 0) {
+          try {
+            const res = await fetch(`${API_BASE_URL}/api/shorts/more`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                category: cat,
+                cursor: catCursor,
+                exclude: excludeIds,
+                excludeTitles,
+                seed,
+                random_offset: randomOffset,
+              }),
+              signal: AbortSignal.timeout(15000),
+            });
+            if (res.ok) {
+              const json = (await res.json()) as ShortsApiResponse;
+              if (json.items && json.items.length > 0) return json;
+            }
+          } catch {
+            // Fall through to native device fetcher when running inside APK
+          }
+        }
+        if (nativeApp) {
+          const parsedPage = Number(catCursor || '1');
+          const nextNativePage = Number.isFinite(parsedPage) && parsedPage > 0 ? parsedPage : 1;
+          return fetchShortsOnNativeDevice(
+            false,
+            nextNativePage,
+            excludeIds,
+            seed,
+            randomOffset,
+            cat,
+            excludeTitles
+          );
+        }
+        return null;
+      };
+
+      void fetchTopUp()
         .then((data) => {
           if (!data) return;
           if (data.nextCursor !== undefined) {

@@ -2558,6 +2558,7 @@ export async function fetchFastBootstrapRssWithAdapter(
   const graceMs = options?.graceMs ?? 140;
   return new Promise<ChristianShort[]>((resolve) => {
     const deduped = new Map<string, ChristianShort>();
+    const eligibleCategories = new Set<ContentCategory>();
     let settledCount = 0;
     let eligibleCount = 0;
     let resolved = false;
@@ -2581,6 +2582,7 @@ export async function fetchFastBootstrapRssWithAdapter(
               deduped.set(item.id, item);
               if (isEligible(item)) {
                 eligibleCount += 1;
+                eligibleCategories.add(item.category);
               }
             }
           }
@@ -2589,7 +2591,10 @@ export async function fetchFastBootstrapRssWithAdapter(
         .finally(() => {
           settledCount += 1;
           if (resolved) return;
-          if (settledCount >= tasks.length || eligibleCount >= 6) {
+          if (
+            settledCount >= tasks.length ||
+            (eligibleCount >= 8 && eligibleCategories.size >= 3)
+          ) {
             finish();
           } else if (eligibleCount >= 1 && !graceTimer) {
             graceTimer = setTimeout(finish, graceMs);

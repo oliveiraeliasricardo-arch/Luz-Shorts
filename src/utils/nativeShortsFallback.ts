@@ -191,9 +191,35 @@ async function verifyNativeNullItems(
       item.category === 'shorts'
     );
   });
-  const toCheck = candidates
-    .filter((item) => !nativeWatchCache.has(item.id))
-    .slice(0, maxChecks);
+  const byCat: Record<'pregacoes' | 'shorts' | 'feliz7play', ChristianShort[]> = {
+    pregacoes: [],
+    shorts: [],
+    feliz7play: [],
+  };
+  for (const item of candidates) {
+    if (nativeWatchCache.has(item.id)) continue;
+    if (item.category === 'pregacoes' || item.category === 'shorts' || item.category === 'feliz7play') {
+      byCat[item.category].push(item);
+    }
+  }
+  const toCheck: ChristianShort[] = [];
+  const checkOrder: Array<'pregacoes' | 'shorts' | 'feliz7play'> = [
+    'pregacoes',
+    'shorts',
+    'feliz7play',
+  ];
+  let round = 0;
+  while (toCheck.length < maxChecks) {
+    let added = false;
+    for (const c of checkOrder) {
+      if (round < byCat[c].length && toCheck.length < maxChecks) {
+        toCheck.push(byCat[c][round]);
+        added = true;
+      }
+    }
+    if (!added) break;
+    round += 1;
+  }
 
   if (toCheck.length > 0) {
     let cursor = 0;
@@ -288,9 +314,9 @@ export async function fetchFastNativeSeed(
   const excludeTitleSet = new Set(excludeTitleKeys);
   const seenTitleKeys = new Set<string>();
   const rawItems = await fetchFastBootstrapRssWithAdapter(
-    (url) => nativeFetchText(url, 1800),
+    (url) => nativeFetchText(url, 2400),
     {
-      graceMs: 140,
+      graceMs: 360,
       isEligibleItem: (item) =>
         !excludeSet.has(item.id) &&
         !getItemDedupeKeys(item).some((k) => excludeTitleSet.has(k)) &&
@@ -298,10 +324,14 @@ export async function fetchFastNativeSeed(
     }
   );
   const unseen: ChristianShort[] = [];
+  const perCatSeedCount: Partial<Record<ContentCategory, number>> = {};
   for (const item of rawItems) {
     if (excludeSet.has(item.id) || !isCompliantNativeItem(item)) continue;
     const keys = getItemDedupeKeys(item);
     if (keys.some((k) => excludeTitleSet.has(k) || seenTitleKeys.has(k))) continue;
+    const currentCatCount = perCatSeedCount[item.category] ?? 0;
+    if (currentCatCount >= 5) continue;
+    perCatSeedCount[item.category] = currentCatCount + 1;
     for (const k of keys) seenTitleKeys.add(k);
     unseen.push(item);
   }
@@ -368,9 +398,9 @@ export async function fetchShortsOnNativeDevice(
   const rssTimeoutMs = forceRefresh ? 1600 : 2400;
 
   if (pageIndex === 0) {
-    requests.push(fetchFastBootstrapRssWithAdapter((url) => nativeFetchText(url, 1350)));
+    requests.push(fetchFastBootstrapRssWithAdapter((url) => nativeFetchText(url, 1800)));
     requests.push(fetchCuratedRssWithAdapter((url) => nativeFetchText(url, rssTimeoutMs), archivePage));
-  } else if (pageIndex <= 2 || targetCategory === 'escola_sabatina') {
+  } else if (pageIndex <= 3 || targetCategory === 'escola_sabatina') {
     requests.push(
       fetchCuratedRssWithAdapter(
         (url) => nativeFetchText(url, rssTimeoutMs),
@@ -380,25 +410,49 @@ export async function fetchShortsOnNativeDevice(
   }
 
   // Deep live YouTube discovery directly from device covering ALL 6 categories
+  const isAllMode = !targetCategory || targetCategory === 'all';
+  const allCategories: ContentCategory[] = [
+    'pregacoes',
+    'shorts',
+    'escola_sabatina',
+    'louvores',
+    'testemunhos',
+    'feliz7play',
+  ];
   const entropy = Math.abs(
     (seed ?? Math.floor(Date.now() / 1000)) + (randomOffset ?? 0) + pageIndex * 7
   );
-  const baseCats: ContentCategory[] =
-    targetCategory && targetCategory !== 'all'
-      ? [targetCategory, targetCategory]
-      : ['pregacoes', 'shorts', 'escola_sabatina', 'louvores', 'testemunhos', 'feliz7play'];
-  const searchTimeoutMs = forceRefresh ? 2000 : 3200;
-  baseCats.forEach((cat, idx) => {
-    const queries = getNativeDiscoveryQueries(cat);
-    const q =
-      cat === 'louvores' && targetCategory === 'louvores' && idx === 0
-        ? queries[0]
-        : queries[(entropy + idx * 3) % queries.length];
+  const searchSlots: Array<{ cat: ContentCategory; queryOffset: number; filterOffset: number }> =
+    isAllMode
+      ? [
+          { cat: 'pregacoes', queryOffset: 0, filterOffset: 0 },
+          { cat: 'pregacoes', queryOffset: 4, filterOffset: 2 },
+          { cat: 'shorts', queryOffset: 0, filterOffset: 0 },
+          { cat: 'shorts', queryOffset: 5, filterOffset: 1 },
+          { cat: 'escola_sabatina', queryOffset: 0, filterOffset: 0 },
+          { cat: 'louvores', queryOffset: 0, filterOffset: 0 },
+          { cat: 'testemunhos', queryOffset: 0, filterOffset: 0 },
+          { cat: 'feliz7play', queryOffset: 0, filterOffset: 0 },
+        ]
+      : [
+          { cat: targetCategory, queryOffset: 0, filterOffset: 0 },
+          { cat: targetCategory, queryOffset: 3, filterOffset: 1 },
+          { cat: targetCategory, queryOffset: 6, filterOffset: 2 },
+        ];
+  const usedQueriesByCat = new Map<ContentCategory, Set<string>>();
+  const searchTimeoutMs = forceRefresh ? 2800 : 4200;
+
+  const runCategorySearch = (
+    cat: ContentCategory,
+    q: string,
+    filterSeed: number,
+    forceBroaderPool = false
+  ): Promise<ChristianShort[]> => {
     let sp: string;
     let sortMode: 'week' | 'month' | 'year' | 'latest' | 'relevance';
     if (cat === 'escola_sabatina') {
       const esFilter =
-        (entropy + idx) % 2 === 0
+        filterSeed % 2 === 0
           ? { sp: '&sp=EgIIAw%253D%253D', mode: 'week' as const }
           : { sp: '&sp=CAISAhAB', mode: 'latest' as const };
       sp = esFilter.sp;
@@ -413,31 +467,40 @@ export async function fetchShortsOnNativeDevice(
         { sp: '&sp=CAISAhAB', mode: 'latest' },
         { sp: '', mode: 'relevance' },
       ];
-      const chosen = shortVariants[(entropy + idx) % shortVariants.length];
+      const chosen = shortVariants[filterSeed % shortVariants.length];
       sp = chosen.sp;
       sortMode = chosen.mode;
     } else {
-      const rotationPool = pageIndex === 0 ? NATIVE_FRESH_SP_ROTATION : NATIVE_SP_ROTATION;
-      const chosen = rotationPool[(entropy + idx) % rotationPool.length];
+      const rotationPool =
+        pageIndex === 0 && !forceBroaderPool ? NATIVE_FRESH_SP_ROTATION : NATIVE_SP_ROTATION;
+      const chosen = rotationPool[filterSeed % rotationPool.length];
       sp = chosen.sp;
       sortMode = chosen.mode;
     }
 
-    requests.push(
-      (async () => {
-        const html = await nativeFetchText(
-          `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}${sp}`,
-          searchTimeoutMs
-        );
-        if (!html) return [];
-        return extractCuratedItemsFromYoutubeSearchHtml(
-          html,
-          cat,
-          sortMode,
-          excludeSet
-        );
-      })()
-    );
+    return (async () => {
+      const html = await nativeFetchText(
+        `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}${sp}`,
+        searchTimeoutMs
+      );
+      if (!html) return [];
+      return extractCuratedItemsFromYoutubeSearchHtml(html, cat, sortMode, excludeSet);
+    })();
+  };
+
+  searchSlots.forEach((slot, idx) => {
+    const queries = getNativeDiscoveryQueries(slot.cat);
+    const q =
+      slot.cat === 'louvores' && targetCategory === 'louvores' && idx === 0
+        ? queries[0]
+        : queries[(entropy + idx * 3 + slot.queryOffset) % queries.length];
+    let used = usedQueriesByCat.get(slot.cat);
+    if (!used) {
+      used = new Set<string>();
+      usedQueriesByCat.set(slot.cat, used);
+    }
+    used.add(q);
+    requests.push(runCategorySearch(slot.cat, q, entropy + idx + slot.filterOffset));
   });
 
   const settled = await Promise.allSettled(requests);
@@ -451,9 +514,62 @@ export async function fetchShortsOnNativeDevice(
     }
   }
 
+  // Count unseen compliant items per category and run a targeted second wave for lagging categories
+  const countUnseenByCat = (items: Iterable<ChristianShort>): Record<ContentCategory, number> => {
+    const counts: Record<ContentCategory, number> = {
+      pregacoes: 0,
+      shorts: 0,
+      escola_sabatina: 0,
+      louvores: 0,
+      testemunhos: 0,
+      feliz7play: 0,
+    };
+    for (const item of items) {
+      if (excludeSet.has(item.id)) continue;
+      if (getItemDedupeKeys(item).some((k) => excludeTitleSet.has(k))) continue;
+      counts[item.category] += 1;
+    }
+    return counts;
+  };
+
+  const wave1Counts = countUnseenByCat(merged.values());
+  const minPerCatTarget = pageIndex === 0 ? 7 : 5;
+  const wave2Cats = isAllMode
+    ? allCategories.filter((cat) => wave1Counts[cat] < minPerCatTarget)
+    : wave1Counts[targetCategory] < minPerCatTarget
+      ? [targetCategory]
+      : [];
+
+  if (wave2Cats.length > 0) {
+    const wave2Tasks: Array<Promise<ChristianShort[]>> = [];
+    wave2Cats.forEach((cat, idx) => {
+      const queries = getNativeDiscoveryQueries(cat);
+      let used = usedQueriesByCat.get(cat);
+      if (!used) {
+        used = new Set<string>();
+        usedQueriesByCat.set(cat, used);
+      }
+      const candidates = queries.filter((q) => !used!.has(q));
+      const picked = (candidates.length > 0 ? candidates : queries).slice(0, 2);
+      picked.forEach((q, pIdx) => {
+        used!.add(q);
+        wave2Tasks.push(runCategorySearch(cat, q, entropy + idx * 2 + pIdx + 3, true));
+      });
+    });
+    const wave2Settled = await Promise.allSettled(wave2Tasks);
+    for (const r of wave2Settled) {
+      if (r.status !== 'fulfilled') continue;
+      for (const item of r.value) {
+        if (!merged.has(item.id) && isCompliantNativeItem(item)) {
+          merged.set(item.id, item);
+        }
+      }
+    }
+  }
+
   const allCompliant = await verifyNativeNullItems(
     [...merged.values()],
-    forceRefresh ? 5 : 10
+    forceRefresh ? 10 : 18
   );
   const emittedTitleKeys = new Set<string>();
   const unseenItems: ChristianShort[] = [];
@@ -465,7 +581,31 @@ export async function fetchShortsOnNativeDevice(
     unseenItems.push(item);
   }
 
-  const diverseItems = buildRecencyTieredNativeFeed(unseenItems, seed);
+  // In unified "all" mode, cap runaway RSS-heavy categories so all 6 categories stay evenly balanced
+  let balancedUnseen = unseenItems;
+  if (isAllMode) {
+    const perCatBucket: Record<ContentCategory, ChristianShort[]> = {
+      pregacoes: [],
+      shorts: [],
+      escola_sabatina: [],
+      louvores: [],
+      testemunhos: [],
+      feliz7play: [],
+    };
+    for (const item of unseenItems) {
+      perCatBucket[item.category].push(item);
+    }
+    const perCatCap = pageIndex === 0 ? 18 : 8;
+    const trimmed: ChristianShort[] = [];
+    for (const cat of allCategories) {
+      const bucket = perCatBucket[cat];
+      bucket.sort((a, b) => (Date.parse(b.publishedAt) || 0) - (Date.parse(a.publishedAt) || 0));
+      trimmed.push(...bucket.slice(0, perCatCap));
+    }
+    balancedUnseen = trimmed;
+  }
+
+  const diverseItems = buildRecencyTieredNativeFeed(balancedUnseen, seed);
   return formatFilteredResponse(
     diverseItems,
     'curated_rss',
