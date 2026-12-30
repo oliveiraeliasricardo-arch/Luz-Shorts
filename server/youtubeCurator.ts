@@ -4237,16 +4237,18 @@ export async function getCuratedChristianShorts(options: {
 
   const depletedCategories: ContentCategory[] = [];
   for (const cat of checkCategories) {
-    if (leanFeedItems.some((i) => i.category === cat)) continue;
+    let catCount = leanFeedItems.filter((i) => i.category === cat).length;
+    if (catCount >= 12) continue;
     let addedForCat = 0;
     for (const item of fullPoolSource) {
       if (item.category !== cat) continue;
       if (pushUnseenToSlice(item)) {
+        catCount += 1;
         addedForCat += 1;
-        if (addedForCat >= 10) break;
+        if (catCount >= 14) break;
       }
     }
-    if (addedForCat === 0) {
+    if (catCount < 12 && addedForCat === 0) {
       depletedCategories.push(cat);
     }
   }
@@ -4935,7 +4937,7 @@ export async function getMoreChristianShorts(options: {
   // 2) Hit RSS & live YouTube discovery whenever batch is low OR any category is underrepresented in 'all'
   const newlyDiscoveredToCache: ChristianShort[] = [];
   const missingFallbackCats = isAllFeed
-    ? fallbackCats.filter((cat) => fallbackCatCounts[cat] < 3)
+    ? fallbackCats.filter((cat) => fallbackCatCounts[cat] < 4)
     : [];
   if (fresh.length < 12 || missingFallbackCats.length > 0) {
     if (rssPage <= 2 || (missingFallbackCats.includes('escola_sabatina') && rssPage <= 4)) {
@@ -4946,7 +4948,7 @@ export async function getMoreChristianShorts(options: {
       }
     }
     const stillMissingFallbackCats = isAllFeed
-      ? fallbackCats.filter((cat) => fallbackCatCounts[cat] < 3)
+      ? fallbackCats.filter((cat) => fallbackCatCounts[cat] < 4)
       : [];
     if (
       fresh.length < 12 ||

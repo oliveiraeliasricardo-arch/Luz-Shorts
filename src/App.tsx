@@ -695,7 +695,7 @@ function buildInstantBootUnseenState(startupHint: NotificationVideoHint | null):
   }
 
   const freshReserve = filterFreshUnseenItems(
-    cachedRaw,
+    cachedRaw.filter(isCurrentDayPlayableItem),
     initialSeen,
     EMPTY_ID_LIST,
     initialTitles
@@ -2373,15 +2373,18 @@ export function App() {
     }
 
     for (const item of allShorts) {
-      if (!seenSet.has(item.id)) {
+      if (!seenSet.has(item.id) && isCurrentDayPlayableItem(item)) {
         perAllCat[item.category] += 1;
       }
     }
 
+    const maxAllUnseen = Math.max(...ALL_CONTENT_CATEGORIES.map((c) => perAllCat[c]));
+    const balanceFloor = Math.max(12, maxAllUnseen >= 18 ? Math.floor(maxAllUnseen * 0.6) : 12);
+
     let minMainUnseen = Infinity;
     const emptyCategories: ContentCategory[] = [];
     for (const cat of ALL_CONTENT_CATEGORIES) {
-      if (perAllCat[cat] === 0) {
+      if (perAllCat[cat] < balanceFloor) {
         emptyCategories.push(cat);
       }
       if (activeCategory === 'all' && MAIN_ALL_CATEGORIES.includes(cat)) {
@@ -2390,6 +2393,7 @@ export function App() {
         }
       }
     }
+    emptyCategories.sort((a, b) => perAllCat[a] - perAllCat[b]);
 
     return { unseenCount, minMainUnseen, emptyCategories };
   }, [visibleShorts, allShorts, activeCategory]);
@@ -2439,7 +2443,7 @@ export function App() {
     const needsAllDiversification =
       !trimmedSubmittedSearch &&
       activeCategory === 'all' &&
-      unseenStockSummary.minMainUnseen < 8 &&
+      unseenStockSummary.minMainUnseen < 12 &&
       allBalanceRetryCountRef.current < 3;
     const criticalLowStock =
       !trimmedSubmittedSearch &&
@@ -2502,7 +2506,7 @@ export function App() {
     const nativeApp = isNativeCapacitorApp();
     if (nativeApp && API_BASE_URL.length === 0) return;
 
-    for (const cat of targets.slice(0, 2)) {
+    for (const cat of targets.slice(0, 3)) {
       missingCatTopUpInFlightRef.current.add(cat);
       const { seed, randomOffset } = createFeedRequestSeed();
       const catCursor = categoryCursorsRef.current[cat] ?? undefined;
@@ -2555,7 +2559,15 @@ export function App() {
                   !getItemTitleKeys(item.title, item.category).some((k) => existingTitles.has(k))
               );
               if (additions.length === 0) return prev;
-              const next = [...prev, ...additions];
+              const currentActiveId = visibleShortsRef.current[activeIndexRef.current]?.id;
+              const anchorPos = currentActiveId ? prev.findIndex((i) => i.id === currentActiveId) : -1;
+              const prefix = anchorPos >= 0 ? prev.slice(0, anchorPos + 1) : [];
+              const tail = anchorPos >= 0 ? prev.slice(anchorPos + 1) : prev;
+              const balancedTail = buildFreshnessTieredFeed(
+                [...additions, ...tail.filter(isCurrentDayPlayableItem)],
+                true
+              );
+              const next = [...prefix, ...balancedTail];
               allShortsRef.current = next;
               writeCachedFeedSnapshot(
                 next,
@@ -2571,7 +2583,7 @@ export function App() {
         .finally(() => {
           window.setTimeout(() => {
             missingCatTopUpInFlightRef.current.delete(cat);
-          }, hadAdditions ? 15_000 : 6_000);
+          }, hadAdditions ? 12_000 : 60_000);
         });
     }
   }, [loading, isRefreshing, trimmedSubmittedSearch, unseenStockSummary.emptyCategories]);

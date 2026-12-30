@@ -13,6 +13,7 @@ import {
   getSaoPauloDateInfo,
   isEligibleSabbathSchoolShort,
   isIncompletePregacaoEntry,
+  isFullChurchServiceEntry,
   isNovoHinarioAdventistaItem,
   isUpcomingOrPremiereEntry,
   isWatchHtmlUpcomingPremiere,
@@ -58,7 +59,10 @@ function isCompliantNativeItem(item: ChristianShort): boolean {
     return false;
   }
   if (item.category === 'pregacoes') {
-    if (isIncompletePregacaoEntry(item.title, item.description)) {
+    if (
+      isIncompletePregacaoEntry(item.title, item.description) ||
+      isFullChurchServiceEntry(item.title, item.channelTitle)
+    ) {
       return false;
     }
     if (item.durationSeconds != null) {
@@ -69,7 +73,7 @@ function isCompliantNativeItem(item: ChristianShort): boolean {
           `${item.channelTitle} ${item.title}`
         );
       const minSec = isCompleteStudy ? 420 : 900;
-      if (item.durationSeconds < minSec) {
+      if (item.durationSeconds < minSec || item.durationSeconds > 5400) {
         return false;
       }
     }
@@ -93,7 +97,7 @@ function isCompliantNativeItem(item: ChristianShort): boolean {
 
 const NATIVE_DISCOVERY_QUERIES: Record<Exclude<ContentCategory, 'escola_sabatina'>, string[]> = {
   pregacoes: [
-    'pregação adventista completa culto',
+    'pregação adventista completa novo tempo',
     'estudo bíblico adventista novo tempo',
     'pr alejandro bullon pregação completa',
     'pr arilton oliveira pregação completa',
@@ -104,7 +108,7 @@ const NATIVE_DISCOVERY_QUERIES: Record<Exclude<ContentCategory, 'escola_sabatina
     'sermão adventista completo sábado',
     'pr rafael rossi pregação adventista',
     'pr luís gonçalves pregação adventista',
-    'pr herbert boger pregação adventista',
+    'pr neumoel stina sermão',
   ],
   shorts: [
     'pregação curta adventista #shorts',
