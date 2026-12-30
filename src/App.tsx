@@ -2386,13 +2386,11 @@ export function App() {
       }
     }
 
-    const maxAllUnseen = Math.max(...ALL_CONTENT_CATEGORIES.map((c) => perAllCat[c]));
-    const balanceFloor = Math.max(12, maxAllUnseen >= 18 ? Math.floor(maxAllUnseen * 0.6) : 12);
-
     let minMainUnseen = Infinity;
     const emptyCategories: ContentCategory[] = [];
     for (const cat of ALL_CONTENT_CATEGORIES) {
-      if (perAllCat[cat] < balanceFloor) {
+      const catFloor = cat === 'escola_sabatina' ? 6 : 8;
+      if (perAllCat[cat] < catFloor) {
         emptyCategories.push(cat);
       }
       if (activeCategory === 'all' && MAIN_ALL_CATEGORIES.includes(cat)) {
@@ -2501,11 +2499,18 @@ export function App() {
     loadMoreShorts,
   ]);
 
-  // Proactively top up ANY empty category in background so switching tabs NEVER renders an empty state
+  // Proactively top up ONE genuinely low category at a time so background fetches never choke playback or YouTube
   useEffect(() => {
-    if (loading || isRefreshing || isCatalogFetchInFlightRef.current || trimmedSubmittedSearch.length >= 2) {
+    if (
+      loading ||
+      isRefreshing ||
+      isCatalogFetchInFlightRef.current ||
+      isLoadingMoreRef.current ||
+      trimmedSubmittedSearch.length >= 2
+    ) {
       return;
     }
+    if (missingCatTopUpInFlightRef.current.size > 0) return;
     const targets = unseenStockSummary.emptyCategories.filter(
       (cat) => !missingCatTopUpInFlightRef.current.has(cat)
     );
@@ -2513,7 +2518,7 @@ export function App() {
 
     const nativeApp = isNativeCapacitorApp();
 
-    for (const cat of targets.slice(0, 3)) {
+    for (const cat of targets.slice(0, 1)) {
       missingCatTopUpInFlightRef.current.add(cat);
       const { seed, randomOffset } = createFeedRequestSeed();
       const catCursor = categoryCursorsRef.current[cat] ?? undefined;
@@ -2595,13 +2600,17 @@ export function App() {
               if (additions.length === 0) return prev;
               const currentActiveId = visibleShortsRef.current[activeIndexRef.current]?.id;
               const anchorPos = currentActiveId ? prev.findIndex((i) => i.id === currentActiveId) : -1;
-              const prefix = anchorPos >= 0 ? prev.slice(0, anchorPos + 1) : [];
-              const tail = anchorPos >= 0 ? prev.slice(anchorPos + 1) : prev;
-              const balancedTail = buildFreshnessTieredFeed(
-                [...additions, ...tail.filter(isCurrentDayPlayableItem)],
-                true
-              );
-              const next = [...prefix, ...balancedTail];
+              const keepHeadEnd = anchorPos >= 0 ? Math.min(prev.length, anchorPos + 3) : 0;
+              const prefix = prev.slice(0, keepHeadEnd);
+              const tail = prev.slice(keepHeadEnd);
+              // Splice additions evenly into upcoming tail without triggering a jarring full-catalog reshuffle
+              const mergedTail: ChristianShort[] = [...tail];
+              const step = Math.max(3, Math.floor(Math.max(tail.length, 6) / Math.max(additions.length, 1)));
+              additions.forEach((addItem, idx) => {
+                const insertAt = Math.min(mergedTail.length, (idx + 1) * step + idx);
+                mergedTail.splice(insertAt, 0, addItem);
+              });
+              const next = [...prefix, ...mergedTail];
               allShortsRef.current = next;
               writeCachedFeedSnapshot(
                 next,
@@ -2617,7 +2626,7 @@ export function App() {
         .finally(() => {
           window.setTimeout(() => {
             missingCatTopUpInFlightRef.current.delete(cat);
-          }, hadAdditions ? 12_000 : 60_000);
+          }, hadAdditions ? 30_000 : 180_000);
         });
     }
   }, [loading, isRefreshing, trimmedSubmittedSearch, unseenStockSummary.emptyCategories]);

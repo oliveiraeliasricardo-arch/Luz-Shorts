@@ -230,7 +230,7 @@ async function verifyNativeNullItems(
           const cur = toCheck[cursor++];
           const html = await nativeFetchText(
             `https://www.youtube.com/watch?v=${encodeURIComponent(cur.id)}`,
-            3200
+            2200
           );
           if (html) {
             nativeWatchCache.set(cur.id, {
@@ -314,9 +314,9 @@ export async function fetchFastNativeSeed(
   const excludeTitleSet = new Set(excludeTitleKeys);
   const seenTitleKeys = new Set<string>();
   const rawItems = await fetchFastBootstrapRssWithAdapter(
-    (url) => nativeFetchText(url, 2400),
+    (url) => nativeFetchText(url, 1500),
     {
-      graceMs: 360,
+      graceMs: 220,
       isEligibleItem: (item) =>
         !excludeSet.has(item.id) &&
         !getItemDedupeKeys(item).some((k) => excludeTitleSet.has(k)) &&
@@ -330,7 +330,7 @@ export async function fetchFastNativeSeed(
     const keys = getItemDedupeKeys(item);
     if (keys.some((k) => excludeTitleSet.has(k) || seenTitleKeys.has(k))) continue;
     const currentCatCount = perCatSeedCount[item.category] ?? 0;
-    if (currentCatCount >= 5) continue;
+    if (currentCatCount >= 4) continue;
     perCatSeedCount[item.category] = currentCatCount + 1;
     for (const k of keys) seenTitleKeys.add(k);
     unseen.push(item);
@@ -398,9 +398,9 @@ export async function fetchShortsOnNativeDevice(
   const rssTimeoutMs = forceRefresh ? 1600 : 2400;
 
   if (pageIndex === 0) {
-    requests.push(fetchFastBootstrapRssWithAdapter((url) => nativeFetchText(url, 1800)));
+    requests.push(fetchFastBootstrapRssWithAdapter((url) => nativeFetchText(url, 1500)));
     requests.push(fetchCuratedRssWithAdapter((url) => nativeFetchText(url, rssTimeoutMs), archivePage));
-  } else if (pageIndex <= 3 || targetCategory === 'escola_sabatina') {
+  } else if (pageIndex <= 2 || targetCategory === 'escola_sabatina') {
     requests.push(
       fetchCuratedRssWithAdapter(
         (url) => nativeFetchText(url, rssTimeoutMs),
@@ -409,7 +409,7 @@ export async function fetchShortsOnNativeDevice(
     );
   }
 
-  // Deep live YouTube discovery directly from device covering ALL 6 categories
+  // Lean live YouTube discovery directly from device covering ALL 6 categories without triggering rate limits
   const isAllMode = !targetCategory || targetCategory === 'all';
   const allCategories: ContentCategory[] = [
     'pregacoes',
@@ -424,23 +424,13 @@ export async function fetchShortsOnNativeDevice(
   );
   const searchSlots: Array<{ cat: ContentCategory; queryOffset: number; filterOffset: number }> =
     isAllMode
-      ? [
-          { cat: 'pregacoes', queryOffset: 0, filterOffset: 0 },
-          { cat: 'pregacoes', queryOffset: 4, filterOffset: 2 },
-          { cat: 'shorts', queryOffset: 0, filterOffset: 0 },
-          { cat: 'shorts', queryOffset: 5, filterOffset: 1 },
-          { cat: 'escola_sabatina', queryOffset: 0, filterOffset: 0 },
-          { cat: 'louvores', queryOffset: 0, filterOffset: 0 },
-          { cat: 'testemunhos', queryOffset: 0, filterOffset: 0 },
-          { cat: 'feliz7play', queryOffset: 0, filterOffset: 0 },
-        ]
+      ? allCategories.map((cat) => ({ cat, queryOffset: 0, filterOffset: 0 }))
       : [
           { cat: targetCategory, queryOffset: 0, filterOffset: 0 },
           { cat: targetCategory, queryOffset: 3, filterOffset: 1 },
-          { cat: targetCategory, queryOffset: 6, filterOffset: 2 },
         ];
   const usedQueriesByCat = new Map<ContentCategory, Set<string>>();
-  const searchTimeoutMs = forceRefresh ? 2800 : 4200;
+  const searchTimeoutMs = forceRefresh ? 2000 : 2600;
 
   const runCategorySearch = (
     cat: ContentCategory,
@@ -533,12 +523,16 @@ export async function fetchShortsOnNativeDevice(
   };
 
   const wave1Counts = countUnseenByCat(merged.values());
-  const minPerCatTarget = pageIndex === 0 ? 7 : 5;
-  const wave2Cats = isAllMode
-    ? allCategories.filter((cat) => wave1Counts[cat] < minPerCatTarget)
-    : wave1Counts[targetCategory] < minPerCatTarget
-      ? [targetCategory]
-      : [];
+  const minPerCatTarget = pageIndex === 0 ? 4 : 3;
+  const wave2Cats = (
+    isAllMode
+      ? allCategories
+          .filter((cat) => wave1Counts[cat] < minPerCatTarget)
+          .sort((a, b) => wave1Counts[a] - wave1Counts[b])
+      : wave1Counts[targetCategory] < minPerCatTarget
+        ? [targetCategory]
+        : []
+  ).slice(0, 2);
 
   if (wave2Cats.length > 0) {
     const wave2Tasks: Array<Promise<ChristianShort[]>> = [];
@@ -550,11 +544,9 @@ export async function fetchShortsOnNativeDevice(
         usedQueriesByCat.set(cat, used);
       }
       const candidates = queries.filter((q) => !used!.has(q));
-      const picked = (candidates.length > 0 ? candidates : queries).slice(0, 2);
-      picked.forEach((q, pIdx) => {
-        used!.add(q);
-        wave2Tasks.push(runCategorySearch(cat, q, entropy + idx * 2 + pIdx + 3, true));
-      });
+      const q = candidates[0] ?? queries[0];
+      used.add(q);
+      wave2Tasks.push(runCategorySearch(cat, q, entropy + idx + 3, true));
     });
     const wave2Settled = await Promise.allSettled(wave2Tasks);
     for (const r of wave2Settled) {
@@ -569,7 +561,7 @@ export async function fetchShortsOnNativeDevice(
 
   const allCompliant = await verifyNativeNullItems(
     [...merged.values()],
-    forceRefresh ? 10 : 18
+    forceRefresh ? 4 : 6
   );
   const emittedTitleKeys = new Set<string>();
   const unseenItems: ChristianShort[] = [];
